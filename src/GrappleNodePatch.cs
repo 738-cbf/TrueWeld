@@ -177,17 +177,42 @@ namespace RuntimeWeldPrototype
     /// <summary>
     /// ModuleGrappleNode.Grapple saves world poses of all FULL-physics parts
     /// into a dictionary before calling Part.Couple(), then restores them after
-    /// coupling. If a welded grapple part is promoted inside onPartCouple instead
-    /// of before Grapple() builds that dictionary, restoring its pose throws
-    /// KeyNotFoundException. Promote participating physicsless parts up front.
+    /// coupling. If a welded grapple part is promoted (or a welded vessel is
+    /// restored to stock physics) inside onPartCouple instead of before Grapple()
+    /// builds that dictionary, restoring its pose throws KeyNotFoundException.
+    /// Handle both cases up front here.
     /// </summary>
     [HarmonyPatch(typeof(ModuleGrappleNode), "Grapple", new[] { typeof(Part), typeof(Part) })]
     internal static class GrappleNodeCapturePatch
     {
         private static void Prefix(ModuleGrappleNode __instance, Part other, Part dockerSide)
         {
-            if (__instance == null)
+            if (__instance == null || __instance.part == null || other == null)
             {
+                return;
+            }
+
+            Vessel fromVessel = __instance.part.vessel;
+            Vessel toVessel = other.vessel;
+            if (fromVessel == null || toVessel == null || fromVessel == toVessel)
+            {
+                return;
+            }
+
+            bool tracked = WeldRegistry.IsWelded(fromVessel) ||
+                           WeldRegistry.IsWelded(toVessel) ||
+                           RuntimeWeldController.HasDemotedPhysicalParts(fromVessel) ||
+                           RuntimeWeldController.HasDemotedPhysicalParts(toVessel);
+            if (!tracked)
+            {
+                return;
+            }
+
+            string skipReason;
+            if (!RuntimeWeldController.CanAutoReweldCouple(fromVessel, toVessel, out skipReason))
+            {
+                RuntimeWeldController.RestoreStockPhysics(fromVessel, skipReason);
+                RuntimeWeldController.RestoreStockPhysics(toVessel, skipReason);
                 return;
             }
 

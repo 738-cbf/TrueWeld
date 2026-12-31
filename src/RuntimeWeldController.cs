@@ -12,7 +12,7 @@ namespace RuntimeWeldPrototype
     [KSPAddon(KSPAddon.Startup.Flight, false)]
     public sealed class RuntimeWeldController : MonoBehaviour
     {
-        private const string VersionString = "0.3.0-alpha.15";
+        private const string VersionString = "0.3.0-alpha.16";
         private const string HarmonyId = "ksp.physicsoptimization.runtimeweldprototype";
         private const float HealthHeartbeatIntervalSeconds = 30f;
 
@@ -20,6 +20,10 @@ namespace RuntimeWeldPrototype
         private static bool harmonyApplied;
         private static readonly bool LabMode = Environment.GetCommandLineArgs().Contains("-trueweld-lab");
 
+        private static readonly FieldInfo PartAttachedField =
+            AccessTools.Field(typeof(Part), "attached");
+        private static readonly FieldInfo PartInertiaTensorField =
+            AccessTools.Field(typeof(Part), "inertiaTensor");
         private static readonly FieldInfo FairingPayloadJointField =
             AccessTools.Field(typeof(ModuleProceduralFairing), "payloadJoint");
         private static readonly FieldInfo GrapplePivotJointField =
@@ -815,6 +819,226 @@ namespace RuntimeWeldPrototype
             return true;
         }
 
+        internal static bool HasDemotedPhysicalParts(Vessel vessel)
+        {
+            if (vessel == null || vessel.rootPart == null || vessel.parts == null)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < vessel.parts.Count; i++)
+            {
+                Part part = vessel.parts[i];
+                if (part != null && part != vessel.rootPart &&
+                    part.rb == null && !StockInertia.IsStockPhysicsless(part))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        internal static bool CanAutoReweldCouple(Vessel fromVessel, Vessel toVessel, out string skipReason)
+        {
+            if (!RuntimeWeldSettings.Enabled)
+            {
+                skipReason = "TrueWeld disabled";
+                return false;
+            }
+
+            if (!RuntimeWeldSettings.AutoReweldAfterDecouple)
+            {
+                skipReason = "auto-reweld disabled";
+                return false;
+            }
+
+            if (!harmonyApplied)
+            {
+                skipReason = "Harmony mass correction unavailable";
+                return false;
+            }
+
+            if (fromVessel.isEVA || toVessel.isEVA)
+            {
+                skipReason = "EVA vessels are unsupported";
+                return false;
+            }
+
+            string reason;
+            if (!ValidateParts(fromVessel, out reason) || !ValidateParts(toVessel, out reason))
+            {
+                skipReason = reason ?? "vessel ineligible";
+                return false;
+            }
+
+            skipReason = null;
+            return true;
+        }
+
+        /// <summary>
+        /// Synchronously restores stock Rigidbodies, mass/CoM/inertia, velocities,
+        /// attachment joints, and secondary strut joints on a welded vessel before
+        /// coupling to an ineligible vessel (or when abandoning welding). Must run
+        /// before Part.Couple() or ModuleGrappleNode.Grapple() builds its pose map.
+        /// </summary>
+        internal static bool RestoreStockPhysics(Vessel vessel, string reason)
+        {
+            if (!IsVesselLiveAndUnpacked(vessel))
+            {
+                WeldRegistry.Remove(vessel);
+                return false;
+            }
+
+            bool wasTracked = WeldRegistry.Get(vessel) != null;
+            bool hasDemoted = HasDemotedPhysicalParts(vessel);
+            if (!wasTracked && !hasDemoted)
+            {
+                return false;
+            }
+
+            Rigidbody rootBody = vessel.rootPart.rb;
+            Vector3 rootVel = rootBody != null ? rootBody.velocity : Vector3.zero;
+            Vector3 rootAngVel = rootBody != null ? rootBody.angularVelocity : Vector3.zero;
+            Vector3 rootWorldCoM = rootBody != null ? rootBody.worldCenterOfMass : vessel.rootPart.partTransform.position;
+
+            // Remove tracking BEFORE promoting or resetting joints so AutoStrutPatch,
+            // MassPropertiesPatch, and InertiaPropertiesPatch immediately stand down.
+            WeldRegistry.Remove(vessel);
+
+            List<Part> toPromote = new List<Part>();
+            for (int i = 0; i < vessel.parts.Count; i++)
+            {
+                Part part = vessel.parts[i];
+                if (part != null && part != vessel.rootPart &&
+                    part.rb == null && !StockInertia.IsStockPhysicsless(part))
+                {
+                    toPromote.Add(part);
+                }
+            }
+
+            toPromote.Sort(delegate(Part left, Part right)
+            {
+                return GetDepth(left).CompareTo(GetDepth(right));
+            });
+
+            // Pass 1: Detach all to-be-promoted transforms BEFORE adding any Rigidbody
+            // so PhysX never computes an inflated compound inertia tensor on parents.
+            for (int i = 0; i < toPromote.Count; i++)
+            {
+                toPromote[i].partTransform.SetParent(null, true);
+            }
+
+            // Pass 2: Promote top-down so FindNonPhysicslessChildren stays empty and
+            // never rewires descendants to skip an intermediate parent.
+            for (int i = 0; i < toPromote.Count; i++)
+            {
+                toPromote[i].PromoteToPhysicalPart();
+            }
+
+            Physics.SyncTransforms();
+
+            // Pass 3: Reset mass, physicsMass, maxAngularVelocity, CoM, inertia tensor
+            // & rotation, and rigid-body point velocity (v + w x r) on root + promoted.
+            ResetRestoredBodyProperties(vessel.rootPart, rootVel, rootAngVel, rootWorldCoM);
+            for (int i = 0; i < toPromote.Count; i++)
+            {
+                ResetRestoredBodyProperties(toPromote[i], rootVel, rootAngVel, rootWorldCoM);
+            }
+
+            // Pass 4: Recreate stock attach joints now that all physical bodies exist.
+            for (int i = 0; i < toPromote.Count; i++)
+            {
+                Part part = toPromote[i];
+                bool isAttached = PartAttachedField == null || (bool)PartAttachedField.GetValue(part);
+                if (part.parent != null && isAttached && part.attachJoint == null)
+                {
+                    part.CreateAttachJoint(part.attachMode);
+                }
+                part.ResetJoints();
+            }
+
+            // Pass 5: Restore root autostruts and secondary compound strut joints.
+            vessel.rootPart.ResetJoints();
+            int restoredStruts = 0;
+            for (int i = 0; i < vessel.parts.Count; i++)
+            {
+                CompoundPart compound = vessel.parts[i] as CompoundPart;
+                if (compound == null ||
+                    compound.attachState != CompoundPart.AttachState.Attached ||
+                    compound.target == null)
+                {
+                    continue;
+                }
+
+                CompoundParts.CModuleStrut strut =
+                    compound.FindModuleImplementing<CompoundParts.CModuleStrut>();
+                if (strut != null && strut.strutJoint == null)
+                {
+                    strut.OnTargetSet(compound.target);
+                    restoredStruts++;
+                }
+            }
+
+            int bodies = TelemetryRecorder.CountPhysicalBodies(vessel);
+            int attachJoints = TelemetryRecorder.CountAttachmentJoints(vessel);
+            string msg = "Restored stock physics for " + vessel.vesselName +
+                         ": promoted=" + toPromote.Count +
+                         ", struts=" + restoredStruts +
+                         ", bodies=" + bodies +
+                         ", attachJoints=" + attachJoints +
+                         " (" + (reason ?? "ineligible") + ").";
+            Debug.Log("[RuntimeWeld][Restore] " + msg);
+            BackgroundLogger.Log("RESTORE", msg);
+            return true;
+        }
+
+        private static void ResetRestoredBodyProperties(
+            Part part,
+            Vector3 rootVel,
+            Vector3 rootAngVel,
+            Vector3 rootWorldCoM)
+        {
+            if (part == null || part.rb == null)
+            {
+                return;
+            }
+
+            float minMass = part.partInfo != null ? part.partInfo.MinimumRBMass : 0.0001f;
+            float rbMass = Mathf.Max(minMass, ComputeStockGroupMass(part));
+            part.rb.mass = rbMass;
+            part.physicsMass = rbMass;
+            part.rb.maxAngularVelocity = PhysicsGlobals.MaxAngularVelocity;
+
+            if (!StockInertia.TryRestoreOriginalInertia(part))
+            {
+                part.rb.centerOfMass = part.CoMOffset;
+                part.rb.ResetInertiaTensor();
+                if (PartInertiaTensorField != null)
+                {
+                    PartInertiaTensorField.SetValue(part, part.rb.inertiaTensor / Mathf.Max(1f, rbMass));
+                }
+            }
+
+            part.rb.velocity = rootVel + Vector3.Cross(rootAngVel, part.rb.worldCenterOfMass - rootWorldCoM);
+            part.rb.angularVelocity = rootAngVel;
+        }
+
+        private static float ComputeStockGroupMass(Part part)
+        {
+            float mass = part.mass + part.resourceMass;
+            for (int i = 0; i < part.children.Count; i++)
+            {
+                Part child = part.children[i];
+                if (child != null && child.rb == null)
+                {
+                    mass += ComputeStockGroupMass(child);
+                }
+            }
+
+            return mass;
+        }
+
         private void OnPartCouple(GameEvents.FromToAction<Part, Part> action)
         {
             if (action.from == null || action.to == null)
@@ -825,7 +1049,9 @@ namespace RuntimeWeldPrototype
             Vessel fromVessel = action.from.vessel;
             Vessel toVessel = action.to.vessel;
             bool tracked = WeldRegistry.IsWelded(fromVessel) ||
-                           WeldRegistry.IsWelded(toVessel);
+                           WeldRegistry.IsWelded(toVessel) ||
+                           HasDemotedPhysicalParts(fromVessel) ||
+                           HasDemotedPhysicalParts(toVessel);
             if (!tracked)
             {
                 return;
@@ -845,6 +1071,20 @@ namespace RuntimeWeldPrototype
                 return;
             }
 
+            string skipReason;
+            if (!CanAutoReweldCouple(fromVessel, toVessel, out skipReason))
+            {
+                bool restoredFrom = RestoreStockPhysics(fromVessel, skipReason);
+                bool restoredTo = RestoreStockPhysics(toVessel, skipReason);
+                status = (restoredFrom || restoredTo)
+                    ? "Restored stock physics (" + skipReason + ")."
+                    : "Capture kept stock joints (" + skipReason + ").";
+                Debug.LogWarning("[RuntimeWeld][Docking] " + status);
+                BackgroundLogger.Log("WARN", status + " (" + fromVessel.vesselName + " + " + toVessel.vesselName + ")");
+                ScreenMessages.PostScreenMessage("TrueWeld: " + status, 7f, ScreenMessageStyle.UPPER_CENTER);
+                return;
+            }
+
             // Creating a ConfigurableJoint on a physicsless port implicitly adds
             // a Rigidbody that KSP never caches in Part.rb. Give participating
             // ports real KSP-managed bodies first. Stock reroots the source, but
@@ -855,30 +1095,8 @@ namespace RuntimeWeldPrototype
                 action.to.CreateAttachJoint(action.to.attachMode);
             }
 
-            string reason = null;
-            bool canReweld = RuntimeWeldSettings.Enabled &&
-                             RuntimeWeldSettings.AutoReweldAfterDecouple &&
-                             harmonyApplied &&
-                             !fromVessel.isEVA && !toVessel.isEVA &&
-                             ValidateParts(fromVessel, out reason) &&
-                             ValidateParts(toVessel, out reason);
-
             WeldRegistry.Remove(fromVessel);
             WeldRegistry.Remove(toVessel);
-
-            if (!canReweld)
-            {
-                string skipReason = !RuntimeWeldSettings.Enabled
-                    ? "TrueWeld disabled"
-                    : (!RuntimeWeldSettings.AutoReweldAfterDecouple
-                        ? "auto-reweld disabled"
-                        : (reason ?? "vessel ineligible"));
-                status = "Capture kept stock joints (" + skipReason + "). F5/F9 to restore stock physics.";
-                Debug.LogWarning("[RuntimeWeld][Docking] " + status);
-                BackgroundLogger.Log("WARN", "Capture skipped auto-reweld (" + fromVessel.vesselName + " + " + toVessel.vesselName + "): " + skipReason);
-                ScreenMessages.PostScreenMessage("TrueWeld: " + status, 7f, ScreenMessageStyle.UPPER_CENTER);
-                return;
-            }
 
             pendingDocker = action.from;
             pendingDockee = action.to;
@@ -959,10 +1177,18 @@ namespace RuntimeWeldPrototype
                     string reason;
                     if (!ValidateParts(vessel, out reason) || vessel.isEVA)
                     {
-                        WeldRegistry.Remove(vessel);
+                        string ineligibleReason = vessel.isEVA ? "EVA unsupported" : reason;
+                        if (WeldRegistry.Get(vessel) != null || HasDemotedPhysicalParts(vessel))
+                        {
+                            RestoreStockPhysics(vessel, ineligibleReason);
+                        }
+                        else
+                        {
+                            WeldRegistry.Remove(vessel);
+                        }
                         skipped++;
                         autoWeldSkipSignatures[vessel.GetInstanceID()] = vessel.parts.Count;
-                        string skipMsg = "Skipped weld for " + vessel.vesselName + ": " + (vessel.isEVA ? "EVA unsupported" : reason);
+                        string skipMsg = "Skipped weld for " + vessel.vesselName + ": " + ineligibleReason;
                         Debug.LogWarning("[RuntimeWeld][Topology] " + skipMsg);
                         BackgroundLogger.Log("WARN", skipMsg);
                         ScreenMessages.PostScreenMessage("TrueWeld: " + skipMsg, 6f, ScreenMessageStyle.UPPER_CENTER);

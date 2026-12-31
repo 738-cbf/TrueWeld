@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.3.0-alpha.16 - shareable alpha build
+
+- Fix Issue #1: restore full stock multi-body physics synchronously via a 5-pass
+  `RestoreStockPhysics()` helper whenever a welded vessel couples to an
+  ineligible craft (e.g., wheels, robotics, launch clamps, unlocked Klaw pivot,
+  or when TrueWeld is disabled), or when topology reconciliation sees a vessel
+  become ineligible or EVA.
+- Previously, skipping re-weld promoted only the coupling port and untracked
+  the vessel while leaving its remaining parts demoted (`NONE`), allowing
+  KSP's `Part.CycleAutoStrut()` / `SecureAutoStruts()` to add
+  `ConfigurableJoint`s across `NONE -> NONE` pairs and inject uncached
+  unmanaged `Rigidbody` components and world-anchored joints.
+- Restore stock physics before `ModuleGrappleNode.Grapple()` builds its
+  physical-part pose dictionaries (`GrappleNodeCapturePatch.Prefix`) when the
+  couple cannot re-weld, preventing `KeyNotFoundException` during Klaw capture.
+- Add `StockInertia.IsStockPhysicsless()` and `TryRestoreOriginalInertia()` so
+  restoration leaves genuinely stock-physicsless parts demoted while detaching
+  transforms, promoting top-down, resetting `mass`/`physicsMass`/CoM/inertia
+  tensor & rotation/velocity, rebuilding `attachJoint`s, and restoring
+  `CModuleStrut` targets.
+- Add opt-in `tests/Issue1Lab.cs` (`-trueweld-issue1-lab`) covering forward
+  dock, reverse dock, cross-vessel Klaw grapple, and docking while disabled
+  against a vessel containing `roverWheel2`.
+- Verified on Release `0.3.0-alpha.16` (`51DE73CA...`):
+  - `Issue1Lab`: `15` failures / `3` errors on `0.3.0-alpha.15` -> `0` failures /
+    `0` errors / `0` fallbacks on `0.3.0-alpha.16` (`bodies - attachJoints == 1`,
+    `0` demoted physical parts, `0` uncached bodies, `0` world-anchored joints,
+    `0.00000` drift, clean auto-reweld on undock/release with SAS peak
+    `5.15e-5 rad/s` and `0` idle fuel).
+  - Full 5-case `DockLab` regression: `DONE failures=0`, 20/20 STEER/HOLD,
+    max peak `0.000116 rad/s`, `0` idle fuel, `0` exceptions.
+
 ## 0.3.0-alpha.15 - shareable alpha build
 
 - Add automatic vessel welding on flight load, unpack, vessel change, and

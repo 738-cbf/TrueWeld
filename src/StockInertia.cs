@@ -27,6 +27,61 @@ namespace RuntimeWeldPrototype
             center = body.centerOfMass;
         }
 
+        internal static bool IsStockPhysicsless(Part part)
+        {
+            if (part == null)
+            {
+                return false;
+            }
+
+            StockInertia existing;
+            if (Originals.TryGetValue(part, out existing))
+            {
+                return false;
+            }
+
+            if (part.vessel != null && part == part.vessel.rootPart)
+            {
+                return false;
+            }
+
+            object marker;
+            if (StockPhysicsless.TryGetValue(part, out marker))
+            {
+                return true;
+            }
+
+            return part.PhysicsSignificance == 1 &&
+                   part.FindModuleImplementing<ModuleDockingNode>() == null &&
+                   part.FindModuleImplementing<ModuleGrappleNode>() == null;
+        }
+
+        private static readonly System.Reflection.FieldInfo PartInertiaTensorField =
+            HarmonyLib.AccessTools.Field(typeof(Part), "inertiaTensor");
+
+        internal static bool TryRestoreOriginalInertia(Part part)
+        {
+            if (part == null || part.rb == null)
+            {
+                return false;
+            }
+
+            StockInertia source;
+            if (!Originals.TryGetValue(part, out source))
+            {
+                return false;
+            }
+
+            part.rb.centerOfMass = source.center;
+            part.rb.inertiaTensorRotation = source.rotation;
+            if (PartInertiaTensorField != null)
+            {
+                PartInertiaTensorField.SetValue(part, source.moments);
+            }
+            part.rb.inertiaTensor = source.moments * Mathf.Max(1f, part.rb.mass);
+            return true;
+        }
+
         internal static void Capture(Vessel vessel)
         {
             foreach (Part part in vessel.parts)

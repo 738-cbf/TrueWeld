@@ -1,0 +1,187 @@
+# Changelog
+
+## 0.3.0-alpha.15 - shareable alpha build
+
+- Add automatic vessel welding on flight load, unpack, vessel change, and
+  eligibility change (e.g., once launch clamps are staged off). Suppressed
+  only in `-trueweld-lab` regression mode or when disabled in the UI.
+- Add streamlined collapsible Release UI showing only **Enable TrueWeld** plus
+  compact body/joint/FPS status (developer controls remain `#if DEBUG`). Lock
+  Release builds so `Enable TrueWeld` governs auto-reweld and detached-vessel
+  tracking regardless of stale `settings.cfg` values.
+- Add automatic background session logging (`BackgroundLogger.cs`) writing
+  timestamped session, Harmony, weld, topology, error, and 30-second health
+  entries to `PluginData\trueweld-session.log` (2 MB rotation).
+- Add cross-vessel locked-pivot `ModuleGrappleNode` (Klaw) support via
+  `GrappleNodePatch.cs` (`GetEffectiveRigidbody` velocity read, pre-capture
+  promotion before `Grapple()` saves part poses, `updateGrappleTransform` guard,
+  same-vessel grapple guard), proper `NoJoint`-then-`Terminate()` pivot cleanup
+  guarded by `pivot.isValid && pivot.driveMode != NoJoint`, and grapple undock
+  root promotion in `OnPartUndock`.
+- Suppress `Part.CycleAutoStrut` and `Part.SecureAutoStruts` on welded vessels
+  (`AutoStrutPatch.cs`) so rails timewarp / unpack cannot leak world-anchored
+  `ConfigurableJoint`s or call `Debug.Break()`.
+- Fix `OnPartUndock` when `node.vesselInfo == null` (falls back to `port`),
+  maintain single-body compound mass/inertia immediately across decoupler
+  ejection ticks, recover in place on leaf-part destruction (`onPartDie` +
+  `WeldRegistry`), and wrap weld/topology coroutines in `try/finally` with
+  post-yield liveness/unpacked/validation checks.
+- Guard `StockInertia.Capture` against double-counting stock-physicsless parts
+  promoted into detached roots, and upgrade Jacobi diagonalization to
+  double precision (`24` iterations).
+- Harden Harmony patching with dynamic predicate lookup and per-class
+  `try/catch`, null-safe `ValidateParts` (also rejecting `ModuleAsteroid`,
+  `ModuleComet`, `KerbalSeat`, and unlocked claw pivots), same-vessel docking
+  guard, assembly-relative `PluginData` paths, and `TelemetryRecorder` safety
+  fixes (`FlightDriver.Pause`, `try/finally` in `Finish()`).
+- Update `build.ps1` to omit `.pdb` from `dist\` on Release builds and add
+  `package.ps1` to generate a self-contained tester zip.
+- Verified on Release `0.3.0-alpha.15` (`CDD28C13...`): full 5-case `DockLab`
+  matrix passed (`DONE failures=0`, 20/20 STEER/HOLD, max peak `0.000110 rad/s`,
+  `0` idle fuel, `0` exceptions, `23/23` clean `topology+10-fixed`), plus
+  `AlphaLab` verified auto-weld on load, background logging, rails warp +
+  autostruts, leaf-part destruction, Enable/Disable toggle, 2-cycle cross-vessel
+  Klaw grapple/release, and stock Ariane 5 (45p) asymmetric drain
+  (`comErr=6.3 mm`, `maxMoiRelErr=0.34%`), fairing jettison, radial boosters,
+  and stack decoupling.
+
+## 0.3.0-alpha.14 - local staging build
+
+- Replace Unity's uniform-density compound collider inertia estimate with
+  `StockInertia.cs`, capturing each physical part's principal moments/axes
+  before demotion (preserving KSP's 1 t floor), applying parallel-axis offsets
+  around the mass-weighted CoM, and diagonalizing via Jacobi rotations.
+- Fixes post-undock SAS+RCS oscillation on welded probes. Full 5-case `DockLab`
+  matrix passed (`DONE failures=0`, 20/20 STEER/HOLD, max peak `0.000130 rad/s`,
+  `0` idle fuel, `23/23` clean `topology+10-fixed`).
+
+## 0.3.0-alpha.13 - local staging build
+
+- Reproduce the alpha.12 failure on a 15 + 15 part rendezvous. A real
+  Rigidbody on the target port was missing from KSP's Part.rb cache and
+  retained 16 colliders. Toggling colliders could not remove that body.
+- Promote welded ports through KSP before stock coupling, restore the target
+  port's parent joint, then consolidate the merged craft. Remove the collider
+  disable/enable workaround. Match completion to the specific port pair.
+- Promote the departing root before stock undocking and handle the separate
+  vessel split event so both compounds recover mass and inertia tracking.
+- Count actual Unity bodies during validation and snapshot diagnostics. Sample
+  UI counts at 4 Hz instead of scanning the vessel on every GUI event.
+- Add the opt-in DockLab regression test outside the distributed plugin.
+
+## 0.3.0-alpha.12 - local staging build
+
+- Reverse the collider migration order: unregister every collider owned by a
+  body scheduled for removal while that source Rigidbody and its native PhysX
+  actor are still alive; only re-enable those colliders after joint removal,
+  body destruction, hierarchy adoption, and physics synchronization complete.
+
+## 0.3.0-alpha.11 - local staging build
+
+- Force residual colliders from an absorbed docking vessel to unregister from
+  their stale native Rigidbody and re-register beneath the surviving compound
+  body by disabling and re-enabling only the misbound colliders across physics
+  synchronization boundaries.
+
+## 0.3.0-alpha.10 - local staging build
+
+- Defer docking hierarchy adoption until the absorbed vessel Rigidbody has
+  actually been destroyed at the end of the frame, then explicitly synchronize
+  Unity physics before validating collider ownership and mass properties.
+- Include the owning parts and residual Rigidbody/static state for orphaned
+  colliders in physics snapshots if convergence still fails.
+
+## 0.3.0-alpha.9 - local staging build
+
+- Rebuild the Unity Transform hierarchy from KSP's logical part tree after a
+  docking merge, including the physicsless docking-port link that stock
+  `Part.setParent()` intentionally leaves unchanged.
+- Require every active part collider to resolve to the surviving root Rigidbody
+  before accepting a manual or automatic weld as complete.
+- Discover, count, report, and remove all Unity 3D `Joint` subclasses rather
+  than only `ConfigurableJoint`: configurable, fixed, hinge, spring, and
+  character joints are now covered by the same consolidation pass.
+- Clear the additional `PartJoint` wrappers used by compound struts and
+  same-vessel docking, alongside existing attachment, autostrut, and procedural
+  fairing cleanup. Wheels, robotics, claws, and launch clamps remain rejected.
+
+## 0.3.0-alpha.8 - local staging build
+
+- Remove every remaining Unity `ConfigurableJoint` during reconciliation,
+  including docking capture/rotation joints not exposed through
+  `Part.attachJoint`, before demoting either source vessel root.
+- Skip the stock docking alignment-rotation joint updater on physicsless ports;
+  acquisition, magnetic alignment, capture, and undocking remain active.
+- Use an ASCII status separator so failure messages render correctly in KSP.
+
+## 0.3.0-alpha.7 - local staging build
+
+- Keep stock `ModuleDockingNode` acquisition and capture FSMs active on welded,
+  physicsless docking-port parts.
+- Route the docking capture predicate's direct velocity reads to each vessel's
+  welded root Rigidbody while leaving stock magnetic forces and alignment in
+  control.
+- Reconcile a completed cross-vessel docking merge back to one Rigidbody and
+  reuse the existing decoupling transaction for undocking both results.
+
+## 0.3.0-alpha.6 - local staging build
+
+- Route stock procedural-fairing jettison motion reads through the welded root
+  Rigidbody when the fairing base is physicsless, preventing the deployment
+  `NullReferenceException` without promoting an extra vessel body.
+- Preserve the fairing base's logical world center when calculating panel
+  rotational velocity and ejection behavior.
+
+## 0.3.0-alpha.5 - local staging build
+
+- Remove the stock procedural fairing's private payload-bracing `PartJoint`
+  before demoting the fairing base; this secondary joint is not exposed through
+  `Part.attachJoint` and previously caused Unity to retain the fairing Rigidbody.
+- Count actual Unity `ConfigurableJoint` components in the window, physics
+  snapshots, and weld convergence checks so secondary joints cannot appear as
+  a false zero-joint result.
+
+## 0.3.0-alpha.4 - local staging build
+
+- Split welding into joint-removal and Rigidbody-removal passes separated by
+  frame barriers, preventing Unity from retaining a body whose
+  `ConfigurableJoint` was still pending destruction.
+- Reject an incomplete weld unless it reaches exactly one Rigidbody and zero
+  attachment joints instead of applying whole-vessel mass to a partial weld.
+- Include the names, flight IDs, centers, and root marker of surviving physical
+  parts in physics snapshots and failed-weld diagnostics.
+- Correct `Vessel.CoM`, `Vessel.CoMD`, and `Vessel.localCoM` to the welded
+  Rigidbody's aggregate world center after stock derives them from the root
+  part's original center; this keeps the camera and control systems aligned
+  with the actual PhysX pivot.
+
+## 0.3.0-alpha.3 - local staging build
+
+- Correct welded `Vessel.MOI` after stock applies an extra parallel-axis term
+  between the root transform and the already-centered compound Rigidbody.
+- Recalculate vessel angular momentum from the corrected MOI so SAS and other
+  control modules see the same rotational model as PhysX.
+
+## 0.3.0-alpha.2 - local staging build
+
+- Preserve the compound-vessel inertia tensor after stock KSP validates the
+  welded root part's original per-part tensor every fixed update.
+- Add automatic post-decoupling physics snapshots at two and ten fixed steps,
+  plus a manual snapshot button for comparing resulting vessels in `KSP.log`.
+- Fix loading persisted topology toggles from the root `settings.cfg` node.
+
+## 0.3.0-alpha.1 - local staging build
+
+- Preserve single-Rigidbody welding across stock staging and decoupling.
+- Re-register the original vessel and optionally every detached stage or debris
+  vessel after a two-fixed-step topology settling window.
+- Add persistent in-flight toggles for automatic decoupling recovery and
+  detached-vessel tracking.
+- Keep docking, undocking, wheels, robotics, claws, EVA, and launch clamps
+  outside the supported prototype scope.
+
+## 0.2.1 - initial GitHub baseline
+
+- Add controlled before/after flight telemetry and cumulative CSV logging.
+- Fix stale runtime weld and telemetry state across flight-scene reloads.
+- Validate the single-Rigidbody approach on 12-, 54-, and 500-part craft.

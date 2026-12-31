@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="4.0" DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <Configuration Condition=" '$(Configuration)' == '' ">Debug</Configuration>
+    <Platform Condition=" '$(Platform)' == '' ">AnyCPU</Platform>
+    <ProjectGuid>{9F53AB27-11A1-4F6F-81D4-62B7B6340E09}</ProjectGuid>
+    <OutputType>Library</OutputType>
+    <RootNamespace>RuntimeWeldPrototype</RootNamespace>
+    <AssemblyName>RuntimeWeldPrototype</AssemblyName>
+    <TargetFrameworkVersion>v4.7.2</TargetFrameworkVersion>
+    <FileAlignment>512</FileAlignment>
+    <KspRoot Condition=" '$(KspRoot)' == '' ">C:\Program Files (x86)\Steam\steamapps\common\Kerbal Space Program</KspRoot>
+  </PropertyGroup>
+
+  <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Debug|AnyCPU' ">
+    <DebugSymbols>true</DebugSymbols>
+    <DebugType>full</DebugType>
+    <Optimize>false</Optimize>
+    <OutputPath>bin\Debug\</OutputPath>
+    <DefineConstants>DEBUG;TRACE</DefineConstants>
+    <WarningLevel>4</WarningLevel>
+  </PropertyGroup>
+
+  <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Release|AnyCPU' ">
+    <DebugType>pdbonly</DebugType>
+    <Optimize>true</Optimize>
+    <OutputPath>bin\Release\</OutputPath>
+    <DefineConstants>TRACE</DefineConstants>
+    <WarningLevel>4</WarningLevel>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="System" />
+    <Reference Include="System.Core" />
+    <Reference Include="Assembly-CSharp">
+      <HintPath>$(KspRoot)\KSP_x64_Data\Managed\Assembly-CSharp.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+    <Reference Include="UnityEngine">
+      <HintPath>$(KspRoot)\KSP_x64_Data\Managed\UnityEngine.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+    <Reference Include="UnityEngine.CoreModule">
+      <HintPath>$(KspRoot)\KSP_x64_Data\Managed\UnityEngine.CoreModule.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+    <Reference Include="UnityEngine.IMGUIModule">
+      <HintPath>$(KspRoot)\KSP_x64_Data\Managed\UnityEngine.IMGUIModule.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+    <Reference Include="UnityEngine.PhysicsModule">
+      <HintPath>$(KspRoot)\KSP_x64_Data\Managed\UnityEngine.PhysicsModule.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+    <Reference Include="UnityEngine.ProfilerModule">
+      <HintPath>$(KspRoot)\KSP_x64_Data\Managed\UnityEngine.ProfilerModule.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+    <Reference Include="UnityEngine.UI">
+      <HintPath>$(KspRoot)\KSP_x64_Data\Managed\UnityEngine.UI.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+    <Reference Include="0Harmony">
+      <HintPath>lib\0Harmony.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="src\AssemblyInfo.cs" />
+    <Compile Include="src\AutoStrutPatch.cs" />
+    <Compile Include="src\BackgroundLogger.cs" />
+    <Compile Include="src\DockingNodePatch.cs" />
+    <Compile Include="src\FlightIntegratorTimingPatch.cs" />
+    <Compile Include="src\GrappleNodePatch.cs" />
+    <Compile Include="src\InertiaPropertiesPatch.cs" />
+    <Compile Include="src\MassPropertiesPatch.cs" />
+    <Compile Include="src\ProceduralFairingPatch.cs" />
+    <Compile Include="src\RuntimeWeldController.cs" />
+    <Compile Include="src\RuntimeWeldSettings.cs" />
+    <Compile Include="src\StockInertia.cs" />
+    <Compile Include="src\TelemetryRecorder.cs" />
+    <Compile Include="src\VesselPhysicsStatsPatch.cs" />
+    <Compile Include="src\WeldRegistry.cs" />
+  </ItemGroup>
+
+  <Target Name="ValidateKspPath" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="!Exists('$(KspRoot)\KSP_x64_Data\Managed\Assembly-CSharp.dll')"
+           Text="KSP was not found at '$(KspRoot)'. Pass /p:KspRoot=&quot;path&quot;." />
+    <Error Condition="!Exists('lib\0Harmony.dll')"
+           Text="lib\0Harmony.dll is missing. Run build.ps1 to stage HarmonyKSP." />
+  </Target>
+
+  <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
+</Project>

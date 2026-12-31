@@ -27,7 +27,7 @@ TrueWeld keeps KSP's logical part tree, modules, resources, and controls intact 
 - [x] Stock-matched per-part mass, center of mass, and inertia tensor reconstruction (`StockInertia`, double-precision Jacobi diagonalization)
 - [x] Automatic rewelding on cross-vessel docking and locked-pivot Klaw (`ModuleGrappleNode`) capture
 - [x] Clean vessel splitting across undocking, decoupling, radial boosters, procedural fairings, and grapple release
-- [x] Rails timewarp autostrut suppression so joints do not leak on unpack
+- [x] Rails timewarp autostrut suppression so joints do not reappear on unpack
 - [x] Automatic recovery after minor leaf-part destruction
 - [x] Minimal collapsible in-flight **Enable TrueWeld** toggle and automatic background session logging (`PluginData/trueweld-session.log`)
 - [ ] Same-vessel multi-port docking and grappling
@@ -48,10 +48,10 @@ TrueWeld keeps KSP's logical part tree, modules, resources, and controls intact 
 
 ---
 
-### Current alpha scope
+### This is in alpha!
 
 - **Supported:** Stock KSP 1.12.5 vacuum flight, staging, radial boosters, procedural fairings, standard cross-vessel docking ports, and locked-pivot cross-vessel Klaws.
-- **Automatically skipped (left stock):** Wheels/landing gear, robotics/servos, launch clamps (auto-welds once staged off), EVA Kerbals, asteroids/comets, external command seats, unlocked Klaw pivots, and 1-part vessels/debris.
+- **Still stock, not included in weld:** Wheels/landing gear, robotics/servos, launch clamps (auto-welds once staged off), EVA Kerbals, asteroids/comets, external command seats, unlocked Klaw pivots, and 1-part vessels/debris.
 - **Blocked with warning:** Same-vessel multi-port docking and grappling on welded craft.
 
 ---
@@ -63,6 +63,7 @@ Logging runs automatically in the background. When reporting an issue, please at
 1. `GameData/RuntimeWeldPrototype/PluginData/trueweld-session.log`
 2. `KSP.log` (from your KSP root directory)
 3. A short description of the craft and what triggered the issue (load, dock, undock, stage, warp, etc.).
+   *You may also attach the craft file if relevant.*
 
 ---
 

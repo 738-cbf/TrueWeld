@@ -1,5 +1,71 @@
 # Changelog
 
+## 0.3.0-beta.1 - public beta release
+
+- **Multi-island rigid-cluster welding (`IslandPartitioner.cs`, `WeldRegistry.cs`,
+  `StockInertia.cs`):** Partition craft into rigid welded islands separated only
+  at active articulation boundaries. Pure rigid vessels still produce 1 single
+  island rooted at `vessel.rootPart` (`0.3.0-alpha.16` parity).
+- **Wheels & landing gear (`WheelCompat.cs`):** Keep `ModuleWheelBase` parts as
+  physical leaf islands attached to their parent welded island's `Rigidbody` and
+  refresh `KSPWheelController.tgtRb` after welding/restoration. A 12-part rover
+  with 4 wheels welds down to 5 bodies and 4 attach joints while preserving full
+  suspension, motor drive, steering, braking, and gear retraction.
+- **Breaking Ground robotics (`RoboticsCompat.cs`):** Support `BaseServo` /
+  `IRoboticServo` hinges, pistons, rotors, and rotation servos (`Assembly-CSharp`
+  reflection, zero DLC DLL reference) by preserving each servo root, `servoRb`
+  (`movingPartRB`), and `servoJoint`, while welding rigid upstream hulls and
+  downstream arm subtrees into clusters. KAL-1000 (`ModuleRoboticController`)
+  welds directly into its parent island. Docking a welded craft to a robotic
+  station now welds into rigid islands instead of falling back to stock.
+- **Unlocked Klaw pivots:** Preserved as articulation boundaries (locked pivots
+  continue to weld across).
+- **Multi-island physics stats & convergence:** Generalize `InertiaPropertiesPatch`,
+  `MassPropertiesPatch`, `VesselPhysicsStatsPatch` (parallel-axis CoM/MOI across
+  all island roots and `Part.servoRb`), `DockingNodePatch`,
+  `ProceduralFairingPatch`, `CountTransformParentMismatches`, and
+  `CountPhysicsJoints`. Allow detached physical island root transforms so
+  non-root wheel/servo islands converge cleanly.
+- **LunaMultiplayer `0.29.2` compatibility (`MultiplayerCompat.cs`):** Pure
+  reflection compat layer (zero hard reference to `LmpClient.dll`). Detects LMP
+  connection, control/update locks, safety bubbles, pending removals/reloads,
+  and remote vessels; skips welding remote vessels, restores stock physics on
+  lock loss, auto-rewelds on local lock acquire, and keeps `ProtoVessel`
+  snapshots 100% stock-compatible.
+- **Mod compatibility layer & matrix (`ModCompat.cs`, `tests/MOD_COMPATIBILITY.md`):**
+  Pure reflection detection for KSPCommunityFixes, ModularFlightIntegrator,
+  FullAutoStrut, SimpleAdjustableFairings, B9PartSwitch, TweakScale, MechJeb2,
+  StationPartsExpansionRedux, ReStock, Making History, Serenity, and
+  LunaMultiplayer. Added `[HarmonyPriority(Priority.Last)]` on
+  `MassPropertiesPatch`, `VesselPhysicsStatsPatch`, and `InertiaPropertiesPatch`
+  (plus `Priority.First` on `DockingNodeRotationPatch`), Harmony co-resident
+  audit logging, and dynamic `(mass, CoMOffset, localScale)` mutation tracking
+  triggering mass/inertia recomputes.
+- **Issue #1 closed** as resolved per testing (now upgraded from stock fallback
+  to full multi-island welding on robotic/wheeled stations).
+- **Verified across 7 opt-in suites on Release `0.3.0-beta.1` (`9A452C0E...`):**
+  - `DockLab` (5-case matrix): `DONE failures=0`, 20/20 STEER/HOLD, max peak
+    `7.10e-5 rad/s`, `0` idle fuel, `0` exceptions.
+  - `AlphaLab` (9 cases): baseline match, `LOG_ERRORS=0`, `FALLBACK_WARNINGS=0`,
+    grapple 0 & 1 PASS.
+  - `Issue1Lab` (4 scenarios w/ `KerbalSeat` + disabled mode): `DONE failures=0`,
+    `LOG_ERRORS=0`, `0` drift, `0` broken bodies.
+  - `WheelLab` (12p rover + 10p gear lander): `LOG_ERRORS=0`, `FALLBACK_WARNINGS=0`,
+    `5/5` bodies, `grounded=4`, `upDot=1.000`, fwd `18.044 m/s`, steer `91.04°`,
+    brake `21.340 -> 0.002 m/s`, rev `20.583 m/s`, gear `1.000 -> 0.471 -> 1.000`.
+  - `RoboticsLab` (12p 6-island 3-servo station + 4p probe): `DONE failures=0`,
+    `LOG_ERRORS=0`, docked & undocked welded probe onto live robotic station
+    (`6/6` bodies, `3 servoRbs`, zero stock fallback), `disp=4.886m`,
+    `hinge=45.00°`, `piston=0.800m`, `roto=60.00°`, lock/unlock cycle PASS.
+  - `MultiplayerLab` (live LMP `0.29.2` server): 24/24 checks PASS,
+    `PROTO_CHECK valid=True trueWeldLeak=False`, `OwnVesselReloader` auto-reweld,
+    subspace warp & server persistence verified, `FALLBACK_WARNINGS=0`.
+  - `ModCompatLab` (`MakingHistory`, `KSPCommunityFixes`,
+    `ModularFlightIntegrator`, `FullAutoStrut`, `B9PartSwitch`, `MechJeb2`,
+    `ReStock`): Harmony audit, MFI, KSPCF, FullAutoStrut, ReStock, MechJeb2
+    Smart A.S.S. (`KILLROT` `0.3354 -> 0.0005`), and Making History
+    `EnginePlate2` (Initial/Warp/Stage) all PASS, `FALLBACK_WARNINGS=0`.
+
 ## 0.3.0-alpha.16 - shareable alpha build
 
 - Fix Issue #1: restore full stock multi-body physics synchronously via a 5-pass

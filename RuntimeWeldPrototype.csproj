@@ -75,6 +75,7 @@
     <Compile Include="src\GrappleNodePatch.cs" />
     <Compile Include="src\InertiaPropertiesPatch.cs" />
     <Compile Include="src\MassPropertiesPatch.cs" />
+    <Compile Include="src\ModCompat.cs" />
     <Compile Include="src\ProceduralFairingPatch.cs" />
     <Compile Include="src\RuntimeWeldController.cs" />
     <Compile Include="src\RuntimeWeldSettings.cs" />

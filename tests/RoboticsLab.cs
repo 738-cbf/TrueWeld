@@ -150,10 +150,41 @@ public class RoboticsLab : MonoBehaviour
 
         p.RemoveValues("srfN");
         p.RemoveValues("attN");
-        if (!String.IsNullOrEmpty(srfN)) p.AddValue("srfN", srfN);
+        AvailablePart ap = PartLoader.getPartInfoByName(name);
+        if (!String.IsNullOrEmpty(srfN))
+        {
+            p.AddValue("srfN", srfN);
+        }
+        else if (ap != null && ap.partPrefab != null && ap.partPrefab.srfAttachNode != null &&
+                 !String.IsNullOrEmpty(ap.partPrefab.srfAttachNode.id))
+        {
+            p.AddValue("srfN", ap.partPrefab.srfAttachNode.id + ", -1");
+        }
+        else
+        {
+            p.AddValue("srfN", "None, -1");
+        }
+
+        HashSet<string> usedAttNodes = new HashSet<string>(StringComparer.Ordinal);
         if (attNs != null)
         {
-            for (int i = 0; i < attNs.Length; i++) p.AddValue("attN", attNs[i]);
+            for (int i = 0; i < attNs.Length; i++)
+            {
+                p.AddValue("attN", attNs[i]);
+                int comma = attNs[i].IndexOf(',');
+                if (comma > 0) usedAttNodes.Add(attNs[i].Substring(0, comma).Trim());
+            }
+        }
+        if (ap != null && ap.partPrefab != null && ap.partPrefab.attachNodes != null)
+        {
+            for (int i = 0; i < ap.partPrefab.attachNodes.Count; i++)
+            {
+                AttachNode node = ap.partPrefab.attachNodes[i];
+                if (node != null && !String.IsNullOrEmpty(node.id) && usedAttNodes.Add(node.id))
+                {
+                    p.AddValue("attN", node.id + ", -1");
+                }
+            }
         }
         return p;
     }
@@ -384,8 +415,15 @@ public class RoboticsLab : MonoBehaviour
         HighLogic.CurrentGame = loaded;
         loaded.Start();
         yield return new WaitForSecondsRealtime(4);
+        float waitDeadline = Time.realtimeSinceStartup + 45f;
         while (!FlightGlobals.ready || FlightGlobals.ActiveVessel == null || FlightGlobals.ActiveVessel.packed)
+        {
+            if (Time.realtimeSinceStartup >= waitDeadline)
+            {
+                throw new TimeoutException("Timed out waiting for RoboticsLab FlightGlobals.ready / unpacked vessel.");
+            }
             yield return null;
+        }
         for (int i = 0; i < 30; i++) yield return Step;
     }
 

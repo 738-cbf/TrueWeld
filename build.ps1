@@ -64,6 +64,7 @@ $compilerArguments = @(
     (Join-Path $projectRoot "src\IslandPartitioner.cs"),
     (Join-Path $projectRoot "src\MassPropertiesPatch.cs"),
     (Join-Path $projectRoot "src\ModCompat.cs"),
+    (Join-Path $projectRoot "src\MultiplayerCompat.cs"),
     (Join-Path $projectRoot "src\ProceduralFairingPatch.cs"),
     (Join-Path $projectRoot "src\RoboticsCompat.cs"),
     (Join-Path $projectRoot "src\RuntimeWeldController.cs"),

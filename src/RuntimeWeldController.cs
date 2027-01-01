@@ -12,7 +12,7 @@ namespace RuntimeWeldPrototype
     [KSPAddon(KSPAddon.Startup.Flight, false)]
     public sealed class RuntimeWeldController : MonoBehaviour
     {
-        private const string VersionString = "0.3.0-alpha.16";
+        private const string VersionString = "0.3.0-beta.1";
         private const string HarmonyId = "ksp.physicsoptimization.runtimeweldprototype";
         private const float HealthHeartbeatIntervalSeconds = 30f;
 
@@ -37,6 +37,8 @@ namespace RuntimeWeldPrototype
             new Dictionary<Guid, Vessel>();
         private readonly Dictionary<int, int> autoWeldSkipSignatures =
             new Dictionary<int, int>();
+        private readonly Dictionary<int, string> lmpSkipReasons =
+            new Dictionary<int, string>();
         private Part pendingDocker;
         private Part pendingDockee;
         private Vessel displayedVessel;
@@ -59,8 +61,10 @@ namespace RuntimeWeldPrototype
             // scene before accepting benchmark or weld requests.
             WeldRegistry.ResetForFlightScene();
             TelemetryRecorder.ResetForFlightScene();
+            ModCompat.ResetForFlightScene();
             RuntimeWeldSettings.Load();
             autoWeldSkipSignatures.Clear();
+            lmpSkipReasons.Clear();
             nextHeartbeat = Time.unscaledTime + HealthHeartbeatIntervalSeconds;
 
             GameEvents.onFlightReady.Add(OnFlightReady);
@@ -73,9 +77,12 @@ namespace RuntimeWeldPrototype
             GameEvents.onVesselsUndocking.Add(OnPartDecoupleNewVesselComplete);
             GameEvents.onPartCouple.Add(OnPartCouple);
             GameEvents.onPartCoupleComplete.Add(OnPartCoupleComplete);
+            MultiplayerCompat.SubscribeEvents(OnLmpLockAcquired, OnLmpLockReleased);
             eventsSubscribed = true;
 
             ApplyHarmonyPatches();
+            ModCompat.Initialize();
+            ModCompat.LogHarmonyAudit(HarmonyId);
 
             BackgroundLogger.Log(
                 "SESSION",
@@ -83,7 +90,9 @@ namespace RuntimeWeldPrototype
                 RuntimeWeldSettings.Enabled + "; autoReweld=" +
                 RuntimeWeldSettings.AutoReweldAfterDecouple + "; includeDetached=" +
                 RuntimeWeldSettings.IncludeDetachedVessels + "; harmonyApplied=" +
-                harmonyApplied + "; labMode=" + LabMode + ".");
+                harmonyApplied + "; labMode=" + LabMode +
+                "; lmpLoaded=" + MultiplayerCompat.IsLoaded +
+                "; mods=" + ModCompat.GetActiveSummary() + ".");
         }
 
         private void ApplyHarmonyPatches()
@@ -192,11 +201,13 @@ namespace RuntimeWeldPrototype
                 GameEvents.onVesselsUndocking.Remove(OnPartDecoupleNewVesselComplete);
                 GameEvents.onPartCouple.Remove(OnPartCouple);
                 GameEvents.onPartCoupleComplete.Remove(OnPartCoupleComplete);
+                MultiplayerCompat.UnsubscribeEvents();
                 eventsSubscribed = false;
             }
 
             pendingTopologyVessels.Clear();
             autoWeldSkipSignatures.Clear();
+            lmpSkipReasons.Clear();
             topologyCoroutine = null;
         }
 
@@ -270,7 +281,8 @@ namespace RuntimeWeldPrototype
                 "; fps=" + TelemetryRecorder.LiveFps.ToString("0.0", CultureInfo.InvariantCulture) +
                 "; frameMs=" + TelemetryRecorder.LiveMeanFrameMs.ToString("0.0", CultureInfo.InvariantCulture) +
                 "; simRate=" + TelemetryRecorder.LiveSimulationRate.ToString("0.000", CultureInfo.InvariantCulture) +
-                "; massRatio=" + ratio.ToString("0.0000", CultureInfo.InvariantCulture));
+                "; massRatio=" + ratio.ToString("0.0000", CultureInfo.InvariantCulture) +
+                (MultiplayerCompat.IsLoaded ? "; lmpConnected=" + MultiplayerCompat.IsConnected : String.Empty));
         }
 
         private void DrawWindow(int windowId)
@@ -434,6 +446,17 @@ namespace RuntimeWeldPrototype
                 return;
             }
 
+            string lmpReason;
+            if (MultiplayerCompat.IsVesselRemote(vessel, out lmpReason))
+            {
+                if (WeldRegistry.Get(vessel) != null || HasDemotedPhysicalParts(vessel))
+                {
+                    RestoreStockPhysics(vessel, lmpReason);
+                }
+
+                return;
+            }
+
             if (WeldRegistry.IsWelded(vessel))
             {
                 WeldRegistry.UpdateMassProperties(vessel);
@@ -441,6 +464,57 @@ namespace RuntimeWeldPrototype
             }
 
             TryQueueAutoWeld(vessel);
+        }
+
+        private void OnLmpLockAcquired(Guid vesselId)
+        {
+            Vessel vessel = FindLoadedVessel(vesselId);
+            if (vessel == null)
+            {
+                return;
+            }
+
+            int instanceId = vessel.GetInstanceID();
+            autoWeldSkipSignatures.Remove(instanceId);
+            lmpSkipReasons.Remove(instanceId);
+            BackgroundLogger.Log("LMP", "Local lock acquired for " + vessel.vesselName + "; re-evaluating weld.");
+            TryQueueAutoWeld(vessel);
+        }
+
+        private void OnLmpLockReleased(Guid vesselId)
+        {
+            Vessel vessel = FindLoadedVessel(vesselId);
+            if (vessel == null)
+            {
+                return;
+            }
+
+            string lmpReason;
+            if (MultiplayerCompat.IsVesselRemote(vessel, out lmpReason) &&
+                (WeldRegistry.Get(vessel) != null || HasDemotedPhysicalParts(vessel)))
+            {
+                RestoreStockPhysics(vessel, lmpReason);
+                BackgroundLogger.Log("LMP", "Restored stock physics for " + vessel.vesselName + ": " + lmpReason + ".");
+            }
+        }
+
+        private static Vessel FindLoadedVessel(Guid vesselId)
+        {
+            if (FlightGlobals.VesselsLoaded == null)
+            {
+                return null;
+            }
+
+            for (int i = 0; i < FlightGlobals.VesselsLoaded.Count; i++)
+            {
+                Vessel vessel = FlightGlobals.VesselsLoaded[i];
+                if (vessel != null && vessel.id == vesselId)
+                {
+                    return vessel;
+                }
+            }
+
+            return null;
         }
 
         private void OnVesselChange(Vessel vessel)
@@ -460,6 +534,18 @@ namespace RuntimeWeldPrototype
 
             if (WeldRegistry.Get(vessel) != null)
             {
+                bool inertiaStale;
+                string modReason;
+                if (ModCompat.NotifyVesselModified(vessel, out inertiaStale, out modReason))
+                {
+                    if (inertiaStale)
+                    {
+                        WeldRegistry.ForceInertiaRecompute(vessel);
+                    }
+
+                    WeldRegistry.UpdateMassProperties(vessel);
+                }
+
                 return;
             }
 
@@ -499,6 +585,25 @@ namespace RuntimeWeldPrototype
 
             int instanceId = vessel.GetInstanceID();
             int partCount = vessel.parts.Count;
+            string lmpReason;
+            if (MultiplayerCompat.ShouldSkipWeld(vessel, out lmpReason))
+            {
+                string previousLmpReason;
+                if (!lmpSkipReasons.TryGetValue(instanceId, out previousLmpReason) ||
+                    !String.Equals(previousLmpReason, lmpReason, StringComparison.Ordinal))
+                {
+                    lmpSkipReasons[instanceId] = lmpReason;
+                    string msg = "Auto-weld deferred for " + vessel.vesselName +
+                                 " (parts=" + partCount + "): " + lmpReason;
+                    Debug.Log("[RuntimeWeld][LMP] " + msg);
+                    BackgroundLogger.Log("LMP_SKIP", msg);
+                }
+
+                return;
+            }
+
+            lmpSkipReasons.Remove(instanceId);
+
             string rejection;
             if (!Validate(vessel, out rejection))
             {
@@ -896,6 +1001,12 @@ namespace RuntimeWeldPrototype
                 return false;
             }
 
+            if (MultiplayerCompat.ShouldSkipWeld(fromVessel, out skipReason) ||
+                MultiplayerCompat.ShouldSkipWeld(toVessel, out skipReason))
+            {
+                return false;
+            }
+
             string reason;
             if (!ValidateParts(fromVessel, out reason) || !ValidateParts(toVessel, out reason))
             {
@@ -1241,7 +1352,8 @@ namespace RuntimeWeldPrototype
                     }
 
                     string reason;
-                    if (!ValidateParts(vessel, out reason) || vessel.isEVA)
+                    bool lmpSkip = MultiplayerCompat.ShouldSkipWeld(vessel, out reason);
+                    if (lmpSkip || !ValidateParts(vessel, out reason) || vessel.isEVA)
                     {
                         string ineligibleReason = vessel.isEVA ? "EVA unsupported" : reason;
                         if (WeldRegistry.Get(vessel) != null || HasDemotedPhysicalParts(vessel))
@@ -1253,7 +1365,14 @@ namespace RuntimeWeldPrototype
                             WeldRegistry.Remove(vessel);
                         }
                         skipped++;
-                        autoWeldSkipSignatures[vessel.GetInstanceID()] = vessel.parts.Count;
+                        if (lmpSkip)
+                        {
+                            lmpSkipReasons[vessel.GetInstanceID()] = ineligibleReason;
+                        }
+                        else
+                        {
+                            autoWeldSkipSignatures[vessel.GetInstanceID()] = vessel.parts.Count;
+                        }
                         string skipMsg = "Skipped weld for " + vessel.vesselName + ": " + ineligibleReason;
                         Debug.LogWarning("[RuntimeWeld][Topology] " + skipMsg);
                         BackgroundLogger.Log("WARN", skipMsg);
@@ -1987,6 +2106,11 @@ namespace RuntimeWeldPrototype
             if (vessel.parts.Count < 2)
             {
                 rejection = "The vessel already has only one logical part.";
+                return false;
+            }
+
+            if (MultiplayerCompat.ShouldSkipWeld(vessel, out rejection))
+            {
                 return false;
             }
 

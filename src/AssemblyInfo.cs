@@ -10,7 +10,7 @@ using System.Runtime.InteropServices;
 [assembly: Guid("3575c357-f84e-4208-9cc0-12d527039359")]
 [assembly: AssemblyVersion("0.3.0.0")]
 [assembly: AssemblyFileVersion("0.3.0.0")]
-[assembly: AssemblyInformationalVersion("0.3.0-alpha.16")]
+[assembly: AssemblyInformationalVersion("0.3.0-beta.1")]
 
 [assembly: KSPAssembly("RuntimeWeldPrototype", 0, 3, 0)]
 [assembly: KSPAssemblyDependency("HarmonyKSP", 1, 0)]

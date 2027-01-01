@@ -98,6 +98,25 @@ namespace RuntimeWeldPrototype
         internal static void Register(Vessel vessel, IslandPartition partition)
         {
             States[vessel.id] = new WeldedVesselState(vessel, partition);
+            ModCompat.SnapshotDynamicParts(vessel);
+        }
+
+        internal static void ForceInertiaRecompute(Vessel vessel)
+        {
+            WeldedVesselState state = Get(vessel);
+            if (state == null || state.Invalidated)
+            {
+                return;
+            }
+
+            List<WeldedIsland> islands = state.Islands;
+            for (int i = 0; i < islands.Count; i++)
+            {
+                if (islands[i] != null)
+                {
+                    islands[i].LastInertiaMass = -1f;
+                }
+            }
         }
 
         internal static void Remove(Vessel vessel)
@@ -135,6 +154,7 @@ namespace RuntimeWeldPrototype
                 {
                     state = new WeldedVesselState(vessel, candidatePartition);
                     States[vessel.id] = state;
+                    ModCompat.SnapshotDynamicParts(vessel);
                     string refreshMsg = "Refreshed compound mass/inertia tracking for " +
                                         vessel.vesselName + " after topology change (parts=" +
                                         vessel.parts.Count + ", islands=" +
@@ -149,6 +169,20 @@ namespace RuntimeWeldPrototype
                     Debug.LogWarning("[RuntimeWeld] Stopped mass correction for " + vessel.vesselName + ": " + state.InvalidReason);
                     BackgroundLogger.Log("WARN", "Stopped mass correction for " + vessel.vesselName + ": " + state.InvalidReason);
                     return;
+                }
+            }
+
+            bool inertiaStale;
+            string mutationDetail;
+            if (ModCompat.CheckDynamicMutation(vessel, out inertiaStale, out mutationDetail) && inertiaStale)
+            {
+                List<WeldedIsland> staleIslands = state.Islands;
+                for (int i = 0; i < staleIslands.Count; i++)
+                {
+                    if (staleIslands[i] != null)
+                    {
+                        staleIslands[i].LastInertiaMass = -1f;
+                    }
                 }
             }
 

@@ -529,16 +529,20 @@ public class ModCompatLab : MonoBehaviour
     private IEnumerator RunSafe(IEnumerator routine, string label)
     {
         if (routine == null) yield break;
-        while (true)
+        Stack<IEnumerator> stack = new Stack<IEnumerator>();
+        stack.Push(routine);
+
+        while (stack.Count > 0)
         {
+            IEnumerator top = stack.Peek();
             bool hasNext;
             object current = null;
             try
             {
-                hasNext = routine.MoveNext();
+                hasNext = top.MoveNext();
                 if (hasNext)
                 {
-                    current = routine.Current;
+                    current = top.Current;
                 }
             }
             catch (Exception ex)
@@ -549,7 +553,15 @@ public class ModCompatLab : MonoBehaviour
 
             if (!hasNext)
             {
-                yield break;
+                stack.Pop();
+                continue;
+            }
+
+            IEnumerator nested = current as IEnumerator;
+            if (nested != null)
+            {
+                stack.Push(nested);
+                continue;
             }
 
             yield return current;
@@ -646,8 +658,27 @@ public class ModCompatLab : MonoBehaviour
     private IEnumerator RunWarpCycle(Vessel v, string label)
     {
         Log("CASE " + label);
+        if (v == null || v.rootPart == null || v.state == Vessel.State.DEAD)
+        {
+            v = FlightGlobals.ActiveVessel;
+        }
+        if (v == null || v.rootPart == null || v.state == Vessel.State.DEAD)
+        {
+            Check(false, label + " vessel unavailable for warp cycle");
+            yield break;
+        }
+
         v.GoOnRails();
         for (int i = 0; i < 10; i++) yield return Step;
+        if (v == null || v.rootPart == null || v.state == Vessel.State.DEAD)
+        {
+            v = FlightGlobals.ActiveVessel;
+        }
+        if (v == null || v.rootPart == null || v.state == Vessel.State.DEAD)
+        {
+            Check(false, label + " vessel became unavailable during warp");
+            yield break;
+        }
         v.GoOffRails();
         for (int i = 0; i < 20; i++) yield return Step;
         AssertWeldedInvariant(v, label);
@@ -787,6 +818,7 @@ public class ModCompatLab : MonoBehaviour
 
             Vessel mjVessel = SpawnVessel(mjPv);
             yield return SwitchAndSettle(mjVessel, "MechJeb2");
+            mjVessel = FlightGlobals.ActiveVessel;
             yield return WaitForAutoWeld(mjVessel, 200, "MechJeb2");
             AssertWeldedInvariant(mjVessel, "MechJeb2-Initial");
             v = mjVessel;
@@ -812,23 +844,33 @@ public class ModCompatLab : MonoBehaviour
             }
         }
 
-        // Locate MechJebModuleSmartASS via reflection on MechJebCore.GetComputerModule(Type).
+        // Locate MechJebModuleSmartASS via MechJebCore.GetComputerModule(string).
         Type smartAssType = AccessTools.TypeByName("MuMech.MechJebModuleSmartASS");
-        MethodInfo getComp = mjCore.GetType().GetMethod("GetComputerModule", new Type[] { typeof(Type) });
-        if (smartAssType == null || getComp == null)
+        MethodInfo getCompByName = mjCore.GetType().GetMethod("GetComputerModule", new Type[] { typeof(string) });
+        if (smartAssType == null || getCompByName == null)
         {
             Check(false, "Could not resolve MechJeb2 SmartASS reflection API");
             yield break;
         }
 
-        object smartAss = getComp.Invoke(mjCore, new object[] { smartAssType });
+        object smartAss = getCompByName.Invoke(mjCore, new object[] { "MechJebModuleSmartASS" });
+        if (smartAss == null)
+        {
+            smartAss = getCompByName.Invoke(mjCore, new object[] { "MuMech.MechJebModuleSmartASS" });
+        }
         if (smartAss == null)
         {
             Check(false, "MechJebModuleSmartASS instance was null on MechJebCore");
             yield break;
         }
 
-        // Enable KILL_ROT mode and engage.
+        // Enable ORBITAL / KILLROT mode and engage.
+        FieldInfo modeField = smartAssType.GetField("mode", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+        if (modeField != null)
+        {
+            object orbitalMode = Enum.Parse(modeField.FieldType, "ORBITAL");
+            modeField.SetValue(smartAss, orbitalMode);
+        }
         FieldInfo targetField = smartAssType.GetField("target", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
         MethodInfo engage = smartAssType.GetMethod("Engage", new Type[] { typeof(bool) });
         if (targetField != null)
@@ -911,9 +953,13 @@ public class ModCompatLab : MonoBehaviour
 
         Vessel mhVessel = SpawnVessel(pv);
         yield return SwitchAndSettle(mhVessel, "MakingHistory");
+        mhVessel = FlightGlobals.ActiveVessel;
+        Check(mhVessel != null && mhVessel.parts.Count == parts.Count,
+            "MakingHistory part count mismatch after spawn: got=" + (mhVessel != null ? mhVessel.parts.Count : -1) + " expected=" + parts.Count);
         yield return WaitForAutoWeld(mhVessel, 200, "MakingHistory");
         AssertWeldedInvariant(mhVessel, "MakingHistory-Initial");
         yield return RunWarpCycle(mhVessel, "MakingHistory-Warp");
+        mhVessel = FlightGlobals.ActiveVessel;
         yield return RunStagingCheck(mhVessel, "MakingHistory-Stage");
     }
 
@@ -940,6 +986,9 @@ public class ModCompatLab : MonoBehaviour
 
         Vessel v = SpawnVessel(pv);
         yield return SwitchAndSettle(v, "B9PartSwitch");
+        v = FlightGlobals.ActiveVessel;
+        Check(v != null && v.parts.Count == parts.Count,
+            "B9PartSwitch part count mismatch after spawn: got=" + (v != null ? v.parts.Count : -1) + " expected=" + parts.Count);
         yield return WaitForAutoWeld(v, 200, "B9PartSwitch");
         AssertWeldedInvariant(v, "B9PartSwitch-Initial");
 
@@ -1241,7 +1290,19 @@ public class ModCompatLab : MonoBehaviour
 
     private Vessel SpawnVessel(ProtoVessel pv)
     {
-        pv.Load(HighLogic.CurrentGame.flightState);
+        if (pv == null)
+        {
+            return null;
+        }
+
+        // HighLogic.CurrentGame.AddVessel(vNode) may already have loaded the
+        // vessel into pv.vesselRef when within physics range; calling pv.Load()
+        // again duplicates every part with identical flightIDs.
+        if (pv.vesselRef == null)
+        {
+            pv.Load(HighLogic.CurrentGame.flightState);
+        }
+
         return pv.vesselRef;
     }
 

@@ -368,7 +368,9 @@ public class WheelLab : MonoBehaviour
         flightState.AddNode(CreateVesselNode("WheelLab GearLander", "Lander", RunwayLat, RunwayLon + 0.00045, RunwayAlt, Quaternion.identity, BuildGearLanderParts(50000200u)));
 
         string savePath = Path.Combine(saveDir, "persistent.sfs");
-        game.Save(savePath);
+        ConfigNode fileRoot = new ConfigNode();
+        fileRoot.AddNode(game);
+        fileRoot.Save(savePath);
 
         HighLogic.SaveFolder = Folder;
         Game loaded = GamePersistence.LoadGame("persistent", Folder, true, false);
@@ -554,7 +556,7 @@ public class WheelLab : MonoBehaviour
             Check(fallbackWarnings.Count == 0, "inertia fallback warnings: " + fallbackWarnings.Count);
             Check(executedScenarios == 2, "executedScenarios=" + executedScenarios);
             Log("DONE failures=" + failures + " executedScenarios=" + executedScenarios);
-            if (HighLogic.SaveFolder == Folder) Application.Quit();
+            if (running) Application.Quit();
         }
     }
 }

@@ -368,7 +368,9 @@ public class RoboticsLab : MonoBehaviour
         flightState.AddNode(CreateVesselNode("RoboticsLab Probe", "Probe", probeMna, BuildProbeParts(60000200u)));
 
         string savePath = Path.Combine(saveDir, "persistent.sfs");
-        game.Save(savePath);
+        ConfigNode fileRoot = new ConfigNode();
+        fileRoot.AddNode(game);
+        fileRoot.Save(savePath);
 
         HighLogic.SaveFolder = Folder;
         Game loaded = GamePersistence.LoadGame("persistent", Folder, true, false);
@@ -562,7 +564,7 @@ public class RoboticsLab : MonoBehaviour
             Check(fallbackWarnings.Count == 0, "inertia fallback warnings: " + fallbackWarnings.Count);
             Check(executedScenarios == 3, "executedScenarios=" + executedScenarios);
             Log("DONE failures=" + failures + " executedScenarios=" + executedScenarios);
-            if (HighLogic.SaveFolder == Folder) Application.Quit();
+            if (running) Application.Quit();
         }
     }
 }

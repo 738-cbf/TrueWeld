@@ -563,6 +563,21 @@ public class RoboticsLab : MonoBehaviour
         Part probePort = probe.parts.Single(p => p.flightID == 60000201u);
         ModuleDockingNode ds = stationPort.FindModuleImplementing<ModuleDockingNode>();
         ModuleDockingNode dp = probePort.FindModuleImplementing<ModuleDockingNode>();
+        // Populate nodeTypes if ProtoVessel.CreatePartNode left the non-serialized
+        // HashSet empty after Instantiate(prefab) + OnAwake().
+        if (ds.nodeTypes != null && ds.nodeTypes.Count == 0)
+        {
+            string sType = !String.IsNullOrEmpty(ds.nodeType) ? ds.nodeType : "size1";
+            ds.nodeType = sType;
+            ds.nodeTypes.Add(sType);
+        }
+        if (dp.nodeTypes != null && dp.nodeTypes.Count == 0)
+        {
+            string pType = !String.IsNullOrEmpty(dp.nodeType) ? dp.nodeType : "size1";
+            dp.nodeType = pType;
+            dp.nodeTypes.Add(pType);
+        }
+
         if (station.rootPart.rb != null) station.rootPart.rb.angularVelocity = Vector3.zero;
         if (probe.rootPart.rb != null) probe.rootPart.rb.angularVelocity = Vector3.zero;
         probe.SetRotation(Quaternion.FromToRotation(dp.nodeTransform.forward, -ds.nodeTransform.forward) * probe.transform.rotation);
@@ -570,8 +585,6 @@ public class RoboticsLab : MonoBehaviour
         probe.ChangeWorldVelocity(station.rootPart.rb.velocity - probe.rootPart.rb.velocity - ds.nodeTransform.forward * 0.15f);
         Physics.SyncTransforms();
         FieldInfo physLessField = typeof(ModuleDockingNode).GetField("physicsLessMode", BindingFlags.Instance | BindingFlags.NonPublic);
-        FieldInfo fsmField = typeof(ModuleDockingNode).GetField("fsm", BindingFlags.Instance | BindingFlags.NonPublic);
-        MethodInfo checkContactMethod = typeof(ModuleDockingNode).GetMethod("CheckDockContact", BindingFlags.Instance | BindingFlags.NonPublic);
         for (int i = 0; i < 450 && probePort.vessel != stationPort.vessel; i++)
         {
             if (i == 0 || i % 75 == 0)
@@ -580,17 +593,14 @@ public class RoboticsLab : MonoBehaviour
                 float dot = Vector3.Dot(ds.nodeTransform.forward, -dp.nodeTransform.forward);
                 bool sPhysLess = physLessField != null && (bool)physLessField.GetValue(ds);
                 bool pPhysLess = physLessField != null && (bool)physLessField.GetValue(dp);
-                KerbalFSM sFsm = fsmField != null ? fsmField.GetValue(ds) as KerbalFSM : null;
-                KerbalFSM pFsm = fsmField != null ? fsmField.GetValue(dp) as KerbalFSM : null;
+                string sFsm = ds.fsm != null ? ds.fsm.currentStateName : "null";
+                string pFsm = dp.fsm != null ? dp.fsm.currentStateName : "null";
                 string sTypes = ds.nodeTypes != null ? String.Join(",", ds.nodeTypes.ToArray()) : "null";
                 string pTypes = dp.nodeTypes != null ? String.Join(",", dp.nodeTypes.ToArray()) : "null";
-                object contactOk = checkContactMethod != null
-                    ? checkContactMethod.Invoke(ds, new object[] { dp, ds.acquireRange, ds.acquireMinFwdDot, ds.acquireMinRollDot })
-                    : "n/a";
                 Log("DOCK_APPROACH i=" + i + " gap=" + gap.ToString("F3") + " dot=" + dot.ToString("F3") +
-                    " ds=" + ds.state + "(pl=" + sPhysLess + ",fsm=" + (sFsm != null ? sFsm.currentStateName : "null") + ",t=[" + sTypes + "],ar=" + ds.acquireRange.ToString("F2") + ")" +
-                    " dp=" + dp.state + "(pl=" + pPhysLess + ",fsm=" + (pFsm != null ? pFsm.currentStateName : "null") + ",t=[" + pTypes + "])" +
-                    " contact=" + contactOk + " other=" + (ds.otherNode != null) + "/" + (dp.otherNode != null));
+                    " ds=" + ds.state + "(pl=" + sPhysLess + ",fsm=" + sFsm + ",t=[" + sTypes + "],ar=" + ds.acquireRange.ToString("F2") + ")" +
+                    " dp=" + dp.state + "(pl=" + pPhysLess + ",fsm=" + pFsm + ",t=[" + pTypes + "])" +
+                    " other=" + (ds.otherNode != null) + "/" + (dp.otherNode != null));
             }
             yield return Step;
         }

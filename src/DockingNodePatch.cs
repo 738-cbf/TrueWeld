@@ -146,6 +146,12 @@ namespace RuntimeWeldPrototype
                 return part.rb;
             }
 
+            Rigidbody islandRb = part.Rigidbody;
+            if (islandRb != null)
+            {
+                return islandRb;
+            }
+
             Vessel vessel = part.vessel;
             if (vessel != null && vessel.rootPart != null)
             {
@@ -165,6 +171,7 @@ namespace RuntimeWeldPrototype
     [HarmonyPatch(typeof(ModuleDockingNode), "UpdateAlignmentRotation")]
     internal static class DockingNodeRotationPatch
     {
+        [HarmonyPriority(Priority.First)]
         private static bool Prefix(ModuleDockingNode __instance)
         {
             return __instance == null ||

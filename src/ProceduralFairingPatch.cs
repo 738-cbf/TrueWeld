@@ -83,9 +83,18 @@ namespace RuntimeWeldPrototype
             }
 
             Vessel vessel = part.vessel;
-            if (WeldRegistry.IsWelded(vessel) && vessel.rootPart != null)
+            if (WeldRegistry.IsWelded(vessel))
             {
-                return vessel.rootPart.rb;
+                Rigidbody islandRb = part.Rigidbody;
+                if (islandRb != null)
+                {
+                    return islandRb;
+                }
+
+                if (vessel.rootPart != null)
+                {
+                    return vessel.rootPart.rb;
+                }
             }
 
             return null;

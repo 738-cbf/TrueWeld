@@ -10,25 +10,42 @@ namespace RuntimeWeldPrototype
         internal readonly Guid VesselId;
         internal readonly HashSet<uint> PartIds;
         internal readonly int OriginalPartCount;
-        internal float LastInertiaMass = -1f;
-        internal Vector3 LastInertiaCenter;
-        internal Vector3 AggregateInertiaTensor;
-        internal Quaternion AggregateInertiaTensorRotation = Quaternion.identity;
-        internal bool HasAggregateInertia;
+        internal readonly IslandPartition Partition;
         internal bool Invalidated;
         internal string InvalidReason;
 
-        internal WeldedVesselState(Vessel vessel)
+        internal List<WeldedIsland> Islands
+        {
+            get { return Partition.Islands; }
+        }
+
+        internal bool IsSingleIsland
+        {
+            get { return Partition.IsSingleIsland; }
+        }
+
+        internal WeldedVesselState(Vessel vessel, IslandPartition partition)
         {
             Vessel = vessel;
             VesselId = vessel.id;
             OriginalPartCount = vessel.parts.Count;
             PartIds = new HashSet<uint>();
+            Partition = partition ?? IslandPartitioner.Partition(vessel);
 
             for (int i = 0; i < vessel.parts.Count; i++)
             {
                 PartIds.Add(vessel.parts[i].flightID);
             }
+        }
+
+        internal WeldedIsland GetIsland(Part part)
+        {
+            return Partition.GetIsland(part);
+        }
+
+        internal WeldedIsland GetIslandByRoot(Part rootPart)
+        {
+            return Partition.GetIslandByRoot(rootPart);
         }
     }
 
@@ -75,7 +92,12 @@ namespace RuntimeWeldPrototype
 
         internal static void Register(Vessel vessel)
         {
-            States[vessel.id] = new WeldedVesselState(vessel);
+            Register(vessel, IslandPartitioner.Partition(vessel));
+        }
+
+        internal static void Register(Vessel vessel, IslandPartition partition)
+        {
+            States[vessel.id] = new WeldedVesselState(vessel, partition);
         }
 
         internal static void Remove(Vessel vessel)
@@ -108,15 +130,15 @@ namespace RuntimeWeldPrototype
                     return;
                 }
 
-                if (TelemetryRecorder.CountPhysicalBodies(vessel) == 1 &&
-                    RuntimeWeldController.CountTransformParentMismatches(vessel) == 0 &&
-                    RuntimeWeldController.CountColliderBodyMismatches(vessel) == 0)
+                IslandPartition candidatePartition = IslandPartitioner.Partition(vessel);
+                if (RuntimeWeldController.IsConverged(vessel, candidatePartition))
                 {
-                    state = new WeldedVesselState(vessel);
+                    state = new WeldedVesselState(vessel, candidatePartition);
                     States[vessel.id] = state;
                     string refreshMsg = "Refreshed compound mass/inertia tracking for " +
                                         vessel.vesselName + " after topology change (parts=" +
-                                        vessel.parts.Count + ").";
+                                        vessel.parts.Count + ", islands=" +
+                                        candidatePartition.Islands.Count + ").";
                     Debug.Log("[RuntimeWeld] " + refreshMsg);
                     BackgroundLogger.Log("TOPOLOGY", refreshMsg);
                 }
@@ -130,15 +152,44 @@ namespace RuntimeWeldPrototype
                 }
             }
 
+            List<WeldedIsland> islands = state.Islands;
+            for (int i = 0; i < islands.Count; i++)
+            {
+                UpdateIslandMassProperties(islands[i]);
+            }
+        }
+
+        private static void UpdateIslandMassProperties(WeldedIsland island)
+        {
+            if (island == null || island.RootPart == null || island.RootPart.rb == null)
+            {
+                return;
+            }
+
+            // Single-part islands (e.g. a rover wheel, landing gear, or bare
+            // servo root with no welded children) retain stock mass/CoM/inertia
+            // untouched so FlightIntegrator and BaseServo remain authoritative.
+            if (!island.HasWeldedChildren || island.Parts.Count < 2)
+            {
+                return;
+            }
+
+            Part islandRoot = island.RootPart;
+            Rigidbody body = islandRoot.rb;
             double totalMass = 0.0;
             double weightedX = 0.0;
             double weightedY = 0.0;
             double weightedZ = 0.0;
-            Transform rootTransform = rootBody.transform;
+            Transform rootTransform = body.transform;
 
-            for (int i = 0; i < vessel.parts.Count; i++)
+            for (int i = 0; i < island.Parts.Count; i++)
             {
-                Part part = vessel.parts[i];
+                Part part = island.Parts[i];
+                if (part == null)
+                {
+                    continue;
+                }
+
                 float partMass = Math.Max(part.mass + part.resourceMass, MinimumMass);
                 Vector3 worldCenter = part.partTransform.TransformPoint(part.CoMOffset);
                 Vector3 localCenter = rootTransform.InverseTransformPoint(worldCenter);
@@ -160,54 +211,117 @@ namespace RuntimeWeldPrototype
                 (float)(weightedZ / totalMass));
             float aggregateMass = (float)totalMass;
 
-            rootBody.mass = Math.Max(aggregateMass, MinimumMass);
-            rootBody.centerOfMass = aggregateCenter;
-            vessel.rootPart.physicsMass = aggregateMass;
+            body.mass = Math.Max(aggregateMass, MinimumMass);
+            body.centerOfMass = aggregateCenter;
+            islandRoot.physicsMass = aggregateMass;
 
             // Rebuild from stock body properties after a split, merge or
             // meaningful change in fuel load. Never reuse a merged tensor.
-            float massDelta = state.LastInertiaMass < 0f
+            float massDelta = island.LastInertiaMass < 0f
                 ? float.PositiveInfinity
-                : Math.Abs(aggregateMass - state.LastInertiaMass) / Math.Max(state.LastInertiaMass, MinimumMass);
-            float centerDeltaSquared = (aggregateCenter - state.LastInertiaCenter).sqrMagnitude;
+                : Math.Abs(aggregateMass - island.LastInertiaMass) / Math.Max(island.LastInertiaMass, MinimumMass);
+            float centerDeltaSquared = (aggregateCenter - island.LastInertiaCenter).sqrMagnitude;
 
             if (massDelta >= InertiaMassFractionThreshold ||
                 centerDeltaSquared >= InertiaCenterThresholdSquared)
             {
-                if (!StockInertia.Calculate(vessel, aggregateCenter, out state.AggregateInertiaTensor,
-                                            out state.AggregateInertiaTensorRotation))
+                if (!StockInertia.CalculateForIsland(
+                        island,
+                        aggregateCenter,
+                        out island.AggregateInertiaTensor,
+                        out island.AggregateInertiaTensorRotation))
                 {
-                    rootBody.ResetInertiaTensor();
-                    state.AggregateInertiaTensor = rootBody.inertiaTensor;
-                    state.AggregateInertiaTensorRotation = rootBody.inertiaTensorRotation;
+                    body.ResetInertiaTensor();
+                    island.AggregateInertiaTensor = body.inertiaTensor;
+                    island.AggregateInertiaTensorRotation = body.inertiaTensorRotation;
                     Debug.LogWarning("[RuntimeWeld] Missing stock inertia, using collider fallback.");
                 }
-                state.LastInertiaMass = aggregateMass;
-                state.LastInertiaCenter = aggregateCenter;
-                state.HasAggregateInertia = true;
+
+                island.LastInertiaMass = aggregateMass;
+                island.LastInertiaCenter = aggregateCenter;
+                island.HasAggregateInertia = true;
             }
 
-            RestoreInertiaProperties(vessel);
+            ApplyIslandInertia(island);
+        }
+
+        internal static void RestoreInertiaProperties(Part islandRoot)
+        {
+            if (islandRoot == null || islandRoot.vessel == null || islandRoot.rb == null ||
+                islandRoot.vessel.packed)
+            {
+                return;
+            }
+
+            WeldedVesselState state = Get(islandRoot.vessel);
+            if (state == null || state.Invalidated)
+            {
+                return;
+            }
+
+            WeldedIsland island = state.GetIslandByRoot(islandRoot);
+            if (island != null && island.HasAggregateInertia && island.HasWeldedChildren)
+            {
+                ApplyIslandInertia(island);
+            }
         }
 
         internal static void RestoreInertiaProperties(Vessel vessel)
         {
             WeldedVesselState state = Get(vessel);
-            if (state == null || state.Invalidated || !state.HasAggregateInertia ||
-                vessel.rootPart == null || vessel.rootPart.rb == null || vessel.packed)
+            if (state == null || state.Invalidated || vessel.packed)
             {
                 return;
             }
 
+            List<WeldedIsland> islands = state.Islands;
+            for (int i = 0; i < islands.Count; i++)
+            {
+                WeldedIsland island = islands[i];
+                if (island != null && island.HasAggregateInertia && island.HasWeldedChildren &&
+                    island.RootPart != null && island.RootPart.rb != null)
+                {
+                    ApplyIslandInertia(island);
+                }
+            }
+        }
+
+        private static void ApplyIslandInertia(WeldedIsland island)
+        {
             // Part.ValidateInertiaTensor() runs every fixed update and restores
-            // the root part's own cached tensor scaled by the whole Rigidbody
-            // mass. For a vessel rooted on a tiny probe core that produces an
-            // unrealistically small MOI and extremely twitchy attitude control.
-            // Reapply the aggregate tensor captured above immediately
-            // after stock validates the welded physical root.
-            Rigidbody rootBody = vessel.rootPart.rb;
-            rootBody.inertiaTensorRotation = state.AggregateInertiaTensorRotation;
-            rootBody.inertiaTensor = state.AggregateInertiaTensor;
+            // the island root part's own cached tensor scaled by the whole
+            // Rigidbody mass. For an island rooted on a tiny part that produces
+            // an unrealistically small MOI and twitchy attitude control.
+            // Reapply the aggregate tensor immediately after stock validates it.
+            Rigidbody body = island.RootPart.rb;
+            body.inertiaTensorRotation = island.AggregateInertiaTensorRotation;
+            body.inertiaTensor = island.AggregateInertiaTensor;
+        }
+
+        internal static void CollectIslandRigidbodies(Vessel vessel, HashSet<int> seenIds, List<Rigidbody> bodies)
+        {
+            WeldedVesselState state = Get(vessel);
+            if (state != null && !state.Invalidated)
+            {
+                List<WeldedIsland> islands = state.Islands;
+                for (int i = 0; i < islands.Count; i++)
+                {
+                    Part root = islands[i].RootPart;
+                    if (root != null && root.rb != null && seenIds.Add(root.rb.GetInstanceID()))
+                    {
+                        bodies.Add(root.rb);
+                    }
+                }
+            }
+            else if (vessel != null && vessel.rootPart != null && vessel.rootPart.rb != null)
+            {
+                if (seenIds.Add(vessel.rootPart.rb.GetInstanceID()))
+                {
+                    bodies.Add(vessel.rootPart.rb);
+                }
+            }
+
+            RoboticsCompat.CollectServoRigidbodies(vessel, seenIds, bodies);
         }
 
         internal static string GetPhysicsSnapshot(Vessel vessel)
@@ -217,6 +331,9 @@ namespace RuntimeWeldPrototype
                 return "vessel or root Rigidbody unavailable";
             }
 
+            WeldedVesselState state = Get(vessel);
+            IslandPartition partition = state != null ? state.Partition : IslandPartitioner.Partition(vessel);
+
             Rigidbody body = vessel.rootPart.rb;
             double logicalMass = 0.0;
             for (int i = 0; i < vessel.parts.Count; i++)
@@ -224,21 +341,48 @@ namespace RuntimeWeldPrototype
                 logicalMass += vessel.parts[i].mass + vessel.parts[i].resourceMass;
             }
 
+            double totalRbMass = 0.0;
+            HashSet<int> bodyIds = new HashSet<int>();
+            List<Rigidbody> bodies = new List<Rigidbody>();
+            if (state != null && !state.Invalidated)
+            {
+                CollectIslandRigidbodies(vessel, bodyIds, bodies);
+            }
+            else
+            {
+                for (int i = 0; i < vessel.parts.Count; i++)
+                {
+                    Part p = vessel.parts[i];
+                    if (p != null && p.rb != null && bodyIds.Add(p.rb.GetInstanceID()))
+                    {
+                        bodies.Add(p.rb);
+                    }
+                }
+                RoboticsCompat.CollectServoRigidbodies(vessel, bodyIds, bodies);
+            }
+
+            for (int i = 0; i < bodies.Count; i++)
+            {
+                totalRbMass += bodies[i].mass;
+            }
+
             Vector3 inertia = body.inertiaTensor;
             Vector3 center = body.centerOfMass;
             Vector3 vesselMoi = vessel.MOI;
             Vector3 bodyVesselLocalCenter =
                 vessel.vesselTransform.InverseTransformPoint(body.worldCenterOfMass);
-            double ratio = logicalMass > 0.0 ? body.mass / logicalMass : 0.0;
+            double ratio = logicalMass > 0.0 ? totalRbMass / logicalMass : 0.0;
 
             return "parts=" + vessel.parts.Count +
+                   "; islands=" + partition.Islands.Count +
                    "; bodies=" + TelemetryRecorder.CountPhysicalBodies(vessel) +
+                   "; servoRbs=" + RoboticsCompat.CountLiveServoRigidbodies(vessel) +
                    "; joints=" + TelemetryRecorder.CountAttachmentJoints(vessel) +
                    "; physicsJoints=" + RuntimeWeldController.CountPhysicsJoints(vessel) +
-                   "; transformMismatches=" + RuntimeWeldController.CountTransformParentMismatches(vessel) +
-                   "; colliderBodyMismatches=" + RuntimeWeldController.CountColliderBodyMismatches(vessel) +
+                   "; transformMismatches=" + RuntimeWeldController.CountTransformParentMismatches(vessel, partition) +
+                   "; colliderBodyMismatches=" + RuntimeWeldController.CountColliderBodyMismatches(vessel, partition) +
                    "; logicalMass=" + logicalMass.ToString("0.000000", System.Globalization.CultureInfo.InvariantCulture) + "t" +
-                   "; rbMass=" + body.mass.ToString("0.000000", System.Globalization.CultureInfo.InvariantCulture) + "t" +
+                   "; rbMass=" + totalRbMass.ToString("0.000000", System.Globalization.CultureInfo.InvariantCulture) + "t" +
                    "; massRatio=" + ratio.ToString("0.000000", System.Globalization.CultureInfo.InvariantCulture) +
                    "; rbCoM=" + FormatVector(center) +
                    "; rbVesselLocalCoM=" + FormatVector(bodyVesselLocalCenter) +
@@ -247,7 +391,7 @@ namespace RuntimeWeldPrototype
                    "; vesselMOI=" + FormatVector(vesselMoi) +
                    "; angularVelocity=" + FormatVector(body.angularVelocity) +
                    "; physicalParts=" + FormatPhysicalParts(vessel) +
-                   "; colliderMismatchParts=" + FormatColliderMismatchParts(vessel, body);
+                   "; colliderMismatchParts=" + FormatColliderMismatchParts(vessel, partition);
         }
 
         private static string FormatPhysicalParts(Vessel vessel)
@@ -301,7 +445,7 @@ namespace RuntimeWeldPrototype
             return result.ToString();
         }
 
-        private static string FormatColliderMismatchParts(Vessel vessel, Rigidbody rootBody)
+        private static string FormatColliderMismatchParts(Vessel vessel, IslandPartition partition)
         {
             const int MaximumListedParts = 8;
             System.Text.StringBuilder result = new System.Text.StringBuilder("[");
@@ -312,6 +456,15 @@ namespace RuntimeWeldPrototype
             for (int i = 0; i < vessel.parts.Count; i++)
             {
                 Part part = vessel.parts[i];
+                WeldedIsland island = partition.GetIsland(part);
+                Rigidbody expectedRb = island != null && island.RootPart != null
+                    ? island.RootPart.rb
+                    : vessel.rootPart.rb;
+                Rigidbody allowedServoRb = island != null && island.RootPart != null &&
+                                           island.IsServoIsland
+                    ? island.RootPart.servoRb
+                    : null;
+
                 Collider[] colliders = part.GetPartColliders();
                 int partMismatches = 0;
                 string attachedBody = null;
@@ -321,7 +474,8 @@ namespace RuntimeWeldPrototype
                     if (collider == null || !collider.enabled ||
                         !collider.gameObject.activeInHierarchy ||
                         !colliderIds.Add(collider.GetInstanceID()) ||
-                        collider.attachedRigidbody == rootBody)
+                        collider.attachedRigidbody == expectedRb ||
+                        (allowedServoRb != null && collider.attachedRigidbody == allowedServoRb))
                     {
                         continue;
                     }

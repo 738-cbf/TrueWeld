@@ -543,9 +543,11 @@ namespace RuntimeWeldPrototype
                     yield break;
                 }
 
+                IslandPartition partition = IslandPartitioner.Partition(vessel);
+                List<Part> boundaryPartsToReanchor;
                 try
                 {
-                    PrepareVesselForWeld(vessel);
+                    PrepareVesselForWeld(vessel, partition, out boundaryPartsToReanchor);
                 }
                 catch (Exception exception)
                 {
@@ -558,8 +560,8 @@ namespace RuntimeWeldPrototype
                 }
 
                 // PartJoint.DestroyJoint() and ReleaseAutoStruts() use deferred
-                // Component destruction. Let Unity remove every Joint component
-                // before asking it to remove a Rigidbody that the joint references.
+                // Component destruction. Let Unity remove every queued Joint
+                // component before asking it to remove a Rigidbody that depended on it.
                 yield return null;
 
                 if (!IsVesselLiveAndUnpacked(vessel))
@@ -571,7 +573,7 @@ namespace RuntimeWeldPrototype
 
                 try
                 {
-                    DemotePreparedParts(vessel);
+                    DemotePreparedParts(vessel, partition);
                 }
                 catch (Exception exception)
                 {
@@ -594,7 +596,7 @@ namespace RuntimeWeldPrototype
                     yield break;
                 }
 
-                RepairLogicalTransformHierarchy(vessel);
+                RepairLogicalTransformHierarchy(vessel, partition);
                 Physics.SyncTransforms();
                 yield return null;
 
@@ -605,36 +607,62 @@ namespace RuntimeWeldPrototype
                     yield break;
                 }
 
+                int reanchored = ReanchorBoundaryJoints(vessel, boundaryPartsToReanchor);
+                int refreshedWheels = WheelCompat.RefreshWheelTargets(vessel);
+                if (reanchored > 0)
+                {
+                    Physics.SyncTransforms();
+                    yield return null;
+                    if (!IsVesselLiveAndUnpacked(vessel))
+                    {
+                        WeldRegistry.Remove(vessel);
+                        status = "Vessel became unavailable after boundary joint re-anchor.";
+                        yield break;
+                    }
+                }
+
                 int bodies = TelemetryRecorder.CountPhysicalBodies(vessel);
                 int joints = TelemetryRecorder.CountAttachmentJoints(vessel);
                 int physicsJoints = CountPhysicsJoints(vessel);
-                int hierarchyMismatches = CountTransformParentMismatches(vessel);
-                int colliderBodyMismatches = CountColliderBodyMismatches(vessel);
-                if (bodies != 1 || joints != 0 || physicsJoints != 0 ||
+                int hierarchyMismatches = CountTransformParentMismatches(vessel, partition);
+                int colliderBodyMismatches = CountColliderBodyMismatches(vessel, partition);
+                int strayJoints = CountStrayPhysicsJoints(vessel, partition);
+                bool singleIslandOk = !partition.IsSingleIsland || (bodies == 1 && joints == 0 && physicsJoints == 0);
+                bool multiIslandOk = bodies == partition.Islands.Count && strayJoints == 0;
+                if (!singleIslandOk || !multiIslandOk ||
                     hierarchyMismatches != 0 || colliderBodyMismatches != 0)
                 {
-                    status = "Weld incomplete: " + bodies + " bodies, " + joints +
+                    status = "Weld incomplete: " + bodies + "/" + partition.Islands.Count + " bodies, " + joints +
                              " attachment and " + physicsJoints +
-                             " physics joints, " + hierarchyMismatches +
+                             " physics joints (" + strayJoints + " stray), " + hierarchyMismatches +
                              " hierarchy and " + colliderBodyMismatches +
                              " collider ownership mismatches remain; reload the craft.";
                     string snapshot = WeldRegistry.GetPhysicsSnapshot(vessel);
                     Debug.LogError("[RuntimeWeld] " + vessel.vesselName +
-                                   " did not converge to one body. " + snapshot);
+                                   " did not converge. " + snapshot);
                     BackgroundLogger.Log("ERROR", vessel.vesselName + " weld incomplete. " + snapshot);
                     ScreenMessages.PostScreenMessage("Runtime Weld incomplete - reload the craft", 8f, ScreenMessageStyle.UPPER_CENTER);
                     yield break;
                 }
 
-                WeldRegistry.Register(vessel);
+                WeldRegistry.Register(vessel, partition);
                 WeldRegistry.UpdateMassProperties(vessel);
 
-                status = "Welded: 1 body, 0 physics joints remain.";
+                status = partition.IsSingleIsland
+                    ? "Welded: 1 body, 0 physics joints remain."
+                    : "Welded: " + bodies + " bodies (" + partition.Islands.Count +
+                      " islands), " + joints + " boundary attach joints.";
                 string okMsg = vessel.vesselName + ": " + vessel.parts.Count +
-                               " logical parts -> " + bodies + " Rigidbody, " + joints + " attachment joints.";
+                               " logical parts -> " + bodies + " Rigidbody" + (bodies == 1 ? String.Empty : "s") +
+                               " (" + partition.Islands.Count + " island" + (partition.Islands.Count == 1 ? String.Empty : "s") +
+                               "), " + joints + " attachment joints" +
+                               (reanchored > 0 ? ", reanchored=" + reanchored : String.Empty) +
+                               (refreshedWheels > 0 ? ", refreshedWheels=" + refreshedWheels : String.Empty) + ".";
                 Debug.Log("[RuntimeWeld] " + okMsg);
                 BackgroundLogger.Log("WELD", okMsg);
-                ScreenMessages.PostScreenMessage("TrueWeld: " + vessel.vesselName + " welded (1 body)", 5f, ScreenMessageStyle.UPPER_CENTER);
+                ScreenMessages.PostScreenMessage(
+                    "TrueWeld: " + vessel.vesselName + " welded (" + bodies + (bodies == 1 ? " body)" : " bodies)"),
+                    5f, ScreenMessageStyle.UPPER_CENTER);
             }
             finally
             {
@@ -737,11 +765,14 @@ namespace RuntimeWeldPrototype
                 return;
             }
 
-            if (!vessel.packed && vessel.rootPart.rb != null &&
-                TelemetryRecorder.CountPhysicalBodies(vessel) == 1)
+            if (!vessel.packed && vessel.rootPart.rb != null)
             {
-                WeldRegistry.Register(vessel);
-                WeldRegistry.UpdateMassProperties(vessel);
+                IslandPartition partition = IslandPartitioner.Partition(vessel);
+                if (IsConverged(vessel, partition))
+                {
+                    WeldRegistry.Register(vessel, partition);
+                    WeldRegistry.UpdateMassProperties(vessel);
+                }
             }
         }
 
@@ -946,7 +977,15 @@ namespace RuntimeWeldPrototype
                 ResetRestoredBodyProperties(toPromote[i], rootVel, rootAngVel, rootWorldCoM);
             }
 
-            // Pass 4: Recreate stock attach joints now that all physical bodies exist.
+            // Pass 4: Recreate stock attach joints now that all physical bodies exist,
+            // and reconnect any boundary island root whose logical parent was just
+            // promoted back to a physical Rigidbody.
+            HashSet<uint> promotedIds = new HashSet<uint>();
+            for (int i = 0; i < toPromote.Count; i++)
+            {
+                promotedIds.Add(toPromote[i].flightID);
+            }
+
             for (int i = 0; i < toPromote.Count; i++)
             {
                 Part part = toPromote[i];
@@ -957,6 +996,31 @@ namespace RuntimeWeldPrototype
                 }
                 part.ResetJoints();
             }
+
+            for (int i = 0; i < vessel.parts.Count; i++)
+            {
+                Part part = vessel.parts[i];
+                if (part == null || part == vessel.rootPart || promotedIds.Contains(part.flightID) ||
+                    part.rb == null || part.parent == null || !promotedIds.Contains(part.parent.flightID))
+                {
+                    continue;
+                }
+
+                bool isAttached = PartAttachedField == null || (bool)PartAttachedField.GetValue(part);
+                if (!isAttached)
+                {
+                    continue;
+                }
+
+                if (part.attachJoint != null)
+                {
+                    part.attachJoint.DestroyJoint();
+                }
+
+                part.CreateAttachJoint(part.attachMode);
+            }
+
+            WheelCompat.RefreshWheelTargets(vessel);
 
             // Pass 5: Restore root autostruts and secondary compound strut joints.
             vessel.rootPart.ResetJoints();
@@ -1158,6 +1222,8 @@ namespace RuntimeWeldPrototype
                 int tracked = 0;
                 int skipped = 0;
                 List<Vessel> preparedVessels = new List<Vessel>();
+                Dictionary<Guid, IslandPartition> preparedPartitions = new Dictionary<Guid, IslandPartition>();
+                Dictionary<Guid, List<Part>> preparedReanchors = new Dictionary<Guid, List<Part>>();
 
                 for (int i = 0; i < vessels.Count; i++)
                 {
@@ -1197,8 +1263,12 @@ namespace RuntimeWeldPrototype
 
                     try
                     {
-                        PrepareVesselForWeld(vessel);
+                        IslandPartition partition = IslandPartitioner.Partition(vessel);
+                        List<Part> reanchorList;
+                        PrepareVesselForWeld(vessel, partition, out reanchorList);
                         preparedVessels.Add(vessel);
+                        preparedPartitions[vessel.id] = partition;
+                        preparedReanchors[vessel.id] = reanchorList;
                     }
                     catch (Exception exception)
                     {
@@ -1234,7 +1304,7 @@ namespace RuntimeWeldPrototype
 
                     try
                     {
-                        DemotePreparedParts(vessel);
+                        DemotePreparedParts(vessel, preparedPartitions[vessel.id]);
                     }
                     catch (Exception exception)
                     {
@@ -1262,7 +1332,7 @@ namespace RuntimeWeldPrototype
 
                     try
                     {
-                        RepairLogicalTransformHierarchy(vessel);
+                        RepairLogicalTransformHierarchy(vessel, preparedPartitions[vessel.id]);
                     }
                     catch (Exception exception)
                     {
@@ -1278,6 +1348,32 @@ namespace RuntimeWeldPrototype
                 Physics.SyncTransforms();
                 yield return null;
 
+                bool anyReanchored = false;
+                for (int i = 0; i < preparedVessels.Count; i++)
+                {
+                    Vessel vessel = preparedVessels[i];
+                    if (!IsVesselLiveAndUnpacked(vessel))
+                    {
+                        WeldRegistry.Remove(vessel);
+                        preparedVessels.RemoveAt(i--);
+                        skipped++;
+                        continue;
+                    }
+
+                    int reanchored = ReanchorBoundaryJoints(vessel, preparedReanchors[vessel.id]);
+                    WheelCompat.RefreshWheelTargets(vessel);
+                    if (reanchored > 0)
+                    {
+                        anyReanchored = true;
+                    }
+                }
+
+                if (anyReanchored)
+                {
+                    Physics.SyncTransforms();
+                    yield return null;
+                }
+
                 List<Vessel> weldedVessels = new List<Vessel>();
                 for (int i = 0; i < preparedVessels.Count; i++)
                 {
@@ -1289,24 +1385,28 @@ namespace RuntimeWeldPrototype
                         continue;
                     }
 
+                    IslandPartition partition = preparedPartitions[vessel.id];
                     int bodies = TelemetryRecorder.CountPhysicalBodies(vessel);
                     int joints = TelemetryRecorder.CountAttachmentJoints(vessel);
                     int physicsJoints = CountPhysicsJoints(vessel);
-                    int hierarchyMismatches = CountTransformParentMismatches(vessel);
-                    int colliderBodyMismatches = CountColliderBodyMismatches(vessel);
-                    if (bodies != 1 || joints != 0 || physicsJoints != 0 ||
+                    int hierarchyMismatches = CountTransformParentMismatches(vessel, partition);
+                    int colliderBodyMismatches = CountColliderBodyMismatches(vessel, partition);
+                    int strayJoints = CountStrayPhysicsJoints(vessel, partition);
+                    bool singleIslandOk = !partition.IsSingleIsland || (bodies == 1 && joints == 0 && physicsJoints == 0);
+                    bool multiIslandOk = bodies == partition.Islands.Count && strayJoints == 0;
+                    if (!singleIslandOk || !multiIslandOk ||
                         hierarchyMismatches != 0 || colliderBodyMismatches != 0)
                     {
                         WeldRegistry.Remove(vessel);
                         skipped++;
                         string snapshot = WeldRegistry.GetPhysicsSnapshot(vessel);
                         Debug.LogError("[RuntimeWeld][Topology] " + vessel.vesselName +
-                                       " did not converge to one body. " + snapshot);
-                        BackgroundLogger.Log("ERROR", vessel.vesselName + " did not converge to one body. " + snapshot);
+                                       " did not converge. " + snapshot);
+                        BackgroundLogger.Log("ERROR", vessel.vesselName + " did not converge. " + snapshot);
                         continue;
                     }
 
-                    WeldRegistry.Register(vessel);
+                    WeldRegistry.Register(vessel, partition);
                     WeldRegistry.UpdateMassProperties(vessel);
                     weldedVessels.Add(vessel);
                     tracked++;
@@ -1315,9 +1415,11 @@ namespace RuntimeWeldPrototype
                 for (int i = 0; i < weldedVessels.Count; i++)
                 {
                     Vessel vessel = weldedVessels[i];
+                    IslandPartition partition = preparedPartitions[vessel.id];
                     string summary = vessel.vesselName + ": " +
                                      vessel.parts.Count + " logical parts -> " +
-                                     TelemetryRecorder.CountPhysicalBodies(vessel) + " Rigidbody, " +
+                                     TelemetryRecorder.CountPhysicalBodies(vessel) + " Rigidbody" +
+                                     (partition.IsSingleIsland ? String.Empty : "s (" + partition.Islands.Count + " islands)") + ", " +
                                      TelemetryRecorder.CountAttachmentJoints(vessel) + " attachment joints.";
                     Debug.Log("[RuntimeWeld][Topology] " + summary);
                     BackgroundLogger.Log("WELD", summary);
@@ -1402,7 +1504,10 @@ namespace RuntimeWeldPrototype
             }
         }
 
-        private static void PrepareVesselForWeld(Vessel vessel)
+        private static void PrepareVesselForWeld(
+            Vessel vessel,
+            IslandPartition partition,
+            out List<Part> boundaryPartsToReanchor)
         {
             if (!IsVesselLiveAndUnpacked(vessel))
             {
@@ -1410,26 +1515,170 @@ namespace RuntimeWeldPrototype
             }
 
             StockInertia.Capture(vessel);
+            boundaryPartsToReanchor = new List<Part>();
 
-            // Destroy every structural and auto-strut joint first. Unity refuses
-            // to remove a Rigidbody while any Joint still depends on
-            // it, even when both Components were queued for destruction together.
+            // Collect Unity Joint IDs that MUST survive consolidation:
+            // Breaking Ground servoJoint/pJoint components and unlocked Klaw pivots.
+            HashSet<int> preservedJointIds = new HashSet<int>();
+            int servoJointsPreserved = RoboticsCompat.CollectPreservedServoJointIds(vessel, preservedJointIds);
+            IslandPartitioner.CollectUnlockedGrappleJointIds(vessel, preservedJointIds);
+
+            // Identify Rigidbodies that will be destroyed when non-root parts
+            // inside each island are demoted.
+            HashSet<int> doomedRbIds = new HashSet<int>();
+            for (int i = 0; i < vessel.parts.Count; i++)
+            {
+                Part part = vessel.parts[i];
+                if (part != null && part.rb != null &&
+                    !partition.IsIslandRoot(part) &&
+                    !IslandPartitioner.IsBoundaryPart(part) &&
+                    part.physicalSignificance == Part.PhysicalSignificance.FULL)
+                {
+                    doomedRbIds.Add(part.rb.GetInstanceID());
+                }
+            }
+
+            // Destroy every internal structural and auto-strut joint first.
+            // Preserve inter-island boundary attachJoints whose connectedBody
+            // survives; mark any boundary joint pointing to a doomed Rigidbody
+            // for destruction now and recreation against the parent island root
+            // Rigidbody after demotion.
+            int boundaryPreserved = 0;
             for (int i = 0; i < vessel.parts.Count; i++)
             {
                 Part part = vessel.parts[i];
                 part.ReleaseAutoStruts();
-                if (part != vessel.rootPart && part.attachJoint != null)
+                if (part == vessel.rootPart)
+                {
+                    continue;
+                }
+
+                bool isIslandRoot = partition.IsIslandRoot(part);
+                if (!isIslandRoot)
+                {
+                    if (part.attachJoint != null && !IsPartJointPreserved(part.attachJoint, preservedJointIds))
+                    {
+                        part.attachJoint.DestroyJoint();
+                    }
+                    continue;
+                }
+
+                bool isAttached = PartAttachedField == null || (bool)PartAttachedField.GetValue(part);
+                if (!isAttached)
+                {
+                    continue;
+                }
+
+                if (part.attachJoint == null)
+                {
+                    boundaryPartsToReanchor.Add(part);
+                    continue;
+                }
+
+                bool connectedToDoomed = false;
+                for (int j = 0; j < part.attachJoint.joints.Count; j++)
+                {
+                    ConfigurableJoint cj = part.attachJoint.joints[j];
+                    if (cj != null && cj.connectedBody != null &&
+                        doomedRbIds.Contains(cj.connectedBody.GetInstanceID()))
+                    {
+                        connectedToDoomed = true;
+                        break;
+                    }
+                }
+
+                if (connectedToDoomed)
                 {
                     part.attachJoint.DestroyJoint();
+                    boundaryPartsToReanchor.Add(part);
+                }
+                else
+                {
+                    for (int j = 0; j < part.attachJoint.joints.Count; j++)
+                    {
+                        ConfigurableJoint cj = part.attachJoint.joints[j];
+                        if (cj != null && preservedJointIds.Add(cj.GetInstanceID()))
+                        {
+                            boundaryPreserved++;
+                        }
+                    }
                 }
             }
 
+            if (servoJointsPreserved > 0 || boundaryPreserved > 0 || boundaryPartsToReanchor.Count > 0)
+            {
+                Debug.Log("[RuntimeWeld] Multi-island prepare for " + vessel.vesselName +
+                          ": islands=" + partition.Islands.Count +
+                          ", preservedBoundaryJoints=" + boundaryPreserved +
+                          ", preservedServoJoints=" + servoJointsPreserved +
+                          ", reanchorBoundaryParts=" + boundaryPartsToReanchor.Count + ".");
+            }
+
             DestroyFairingPayloadJoints(vessel);
-            DestroySecondaryPartJoints(vessel);
-            DestroyPhysicsJointComponents(vessel);
+            DestroySecondaryPartJoints(vessel, preservedJointIds);
+            DestroyPhysicsJointComponents(vessel, preservedJointIds);
         }
 
-        private static void DestroySecondaryPartJoints(Vessel vessel)
+        private static bool IsPartJointPreserved(PartJoint partJoint, HashSet<int> preservedJointIds)
+        {
+            if (partJoint == null || partJoint.joints == null || preservedJointIds.Count == 0)
+            {
+                return false;
+            }
+
+            for (int j = 0; j < partJoint.joints.Count; j++)
+            {
+                ConfigurableJoint cj = partJoint.joints[j];
+                if (cj != null && preservedJointIds.Contains(cj.GetInstanceID()))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static int ReanchorBoundaryJoints(Vessel vessel, List<Part> boundaryPartsToReanchor)
+        {
+            if (boundaryPartsToReanchor == null || boundaryPartsToReanchor.Count == 0)
+            {
+                return 0;
+            }
+
+            int reanchored = 0;
+            for (int i = 0; i < boundaryPartsToReanchor.Count; i++)
+            {
+                Part part = boundaryPartsToReanchor[i];
+                if (part == null || part.vessel != vessel || part.rb == null || part.parent == null)
+                {
+                    continue;
+                }
+
+                bool isAttached = PartAttachedField == null || (bool)PartAttachedField.GetValue(part);
+                if (!isAttached || part.attachJoint != null)
+                {
+                    continue;
+                }
+
+                part.CreateAttachJoint(part.attachMode);
+                if (part.attachJoint != null)
+                {
+                    reanchored++;
+                }
+            }
+
+            if (reanchored > 0)
+            {
+                Debug.Log("[RuntimeWeld] Re-anchored " + reanchored +
+                          " inter-island boundary attach joint" +
+                          (reanchored == 1 ? String.Empty : "s") +
+                          " on " + vessel.vesselName + ".");
+            }
+
+            return reanchored;
+        }
+
+        private static void DestroySecondaryPartJoints(Vessel vessel, HashSet<int> preservedJointIds)
         {
             int strutJoints = 0;
             int sameVesselDockJoints = 0;
@@ -1473,9 +1722,18 @@ namespace RuntimeWeldPrototype
                     // while nulling moduleHost/pJoint. updateGrappleTransform() only skips when
                     // driveMode == NoJoint and does NOT null-check pivotJoint. Always switch to
                     // NoJoint FIRST, then Terminate(), and keep the terminated object non-null.
+                    // Unlocked grapple pivots are preserved as island boundaries.
                     if (GrapplePivotJointField != null)
                     {
                         ActiveJointPivot pivot = GrapplePivotJointField.GetValue(grapple) as ActiveJointPivot;
+                        if (pivot != null && pivot.isValid &&
+                            pivot.driveMode != ActiveJoint.DriveMode.Park &&
+                            pivot.driveMode != ActiveJoint.DriveMode.NoJoint)
+                        {
+                            // Keep unlocked Klaw pivot alive as an articulation boundary.
+                            continue;
+                        }
+
                         if (pivot != null && pivot.isValid && pivot.driveMode != ActiveJoint.DriveMode.NoJoint)
                         {
                             pivot.SetDriveMode(ActiveJoint.DriveMode.NoJoint);
@@ -1487,7 +1745,7 @@ namespace RuntimeWeldPrototype
                     if (GrappleJointField != null)
                     {
                         PartJoint grabJoint = GrappleJointField.GetValue(grapple) as PartJoint;
-                        if (grabJoint != null)
+                        if (grabJoint != null && !IsPartJointPreserved(grabJoint, preservedJointIds))
                         {
                             grabJoint.DestroyJoint();
                             GrappleJointField.SetValue(grapple, null);
@@ -1507,27 +1765,27 @@ namespace RuntimeWeldPrototype
             }
         }
 
-        private static void DestroyPhysicsJointComponents(Vessel vessel)
+        private static void DestroyPhysicsJointComponents(Vessel vessel, HashSet<int> preservedJointIds)
         {
             // PartJoint.DestroyJoint covers the logical tree joints, but docking
             // can leave rotation/capture joints that are owned by a
             // docking module rather than exposed as Part.attachJoint. Queue every
-            // actual physics joint for destruction before any source Rigidbody is
-            // demoted. Destroy is intentionally deferred; both weld coroutines
-            // provide a frame barrier before DemotePreparedParts.
+            // non-preserved actual physics joint for destruction before any source
+            // Rigidbody is demoted. Destroy is intentionally deferred; both weld
+            // coroutines provide a frame barrier before DemotePreparedParts.
             HashSet<int> jointIds = new HashSet<int>();
             Dictionary<string, int> jointTypes = new Dictionary<string, int>();
             if (CountTransformParentMismatches(vessel) == 0)
             {
                 Joint[] joints = vessel.rootPart.GetComponentsInChildren<Joint>(true);
-                QueueDestroyJoints(joints, jointIds, jointTypes);
+                QueueDestroyJoints(joints, jointIds, preservedJointIds, jointTypes);
             }
             else
             {
                 for (int i = 0; i < vessel.parts.Count; i++)
                 {
                     Joint[] joints = vessel.parts[i].GetComponentsInChildren<Joint>(true);
-                    QueueDestroyJoints(joints, jointIds, jointTypes);
+                    QueueDestroyJoints(joints, jointIds, preservedJointIds, jointTypes);
                 }
             }
 
@@ -1544,12 +1802,24 @@ namespace RuntimeWeldPrototype
         private static void QueueDestroyJoints(
             Joint[] joints,
             HashSet<int> jointIds,
+            HashSet<int> preservedJointIds,
             Dictionary<string, int> jointTypes)
         {
             for (int j = 0; j < joints.Length; j++)
             {
                 Joint joint = joints[j];
-                if (joint != null && jointIds.Add(joint.GetInstanceID()))
+                if (joint == null)
+                {
+                    continue;
+                }
+
+                int instanceId = joint.GetInstanceID();
+                if (preservedJointIds != null && preservedJointIds.Contains(instanceId))
+                {
+                    continue;
+                }
+
+                if (jointIds.Add(instanceId))
                 {
                     string typeName = joint.GetType().Name;
                     int typeCount;
@@ -1594,7 +1864,7 @@ namespace RuntimeWeldPrototype
             }
         }
 
-        private static void DemotePreparedParts(Vessel vessel)
+        private static void DemotePreparedParts(Vessel vessel, IslandPartition partition)
         {
             if (!IsVesselLiveAndUnpacked(vessel))
             {
@@ -1606,6 +1876,8 @@ namespace RuntimeWeldPrototype
             {
                 Part part = vessel.parts[i];
                 if (part != vessel.rootPart &&
+                    !partition.IsIslandRoot(part) &&
+                    !IslandPartitioner.IsBoundaryPart(part) &&
                     part.physicalSignificance == Part.PhysicalSignificance.FULL)
                 {
                     candidates.Add(part);
@@ -1637,13 +1909,17 @@ namespace RuntimeWeldPrototype
             }
         }
 
-        private static void RepairLogicalTransformHierarchy(Vessel vessel)
+        private static void RepairLogicalTransformHierarchy(Vessel vessel, IslandPartition partition)
         {
             List<Part> mismatchedParts = new List<Part>();
             for (int i = 0; i < vessel.parts.Count; i++)
             {
                 Part part = vessel.parts[i];
-                if (part != vessel.rootPart && part.parent != null &&
+                // Only repair non-root parts within each island. Island roots
+                // stay untouched so servo moving-side children and wheels keep
+                // their native Unity transform parenting intact.
+                if (part != vessel.rootPart && !partition.IsIslandRoot(part) &&
+                    part.parent != null &&
                     part.partTransform.parent != part.parent.partTransform)
                 {
                     mismatchedParts.Add(part);
@@ -1749,12 +2025,6 @@ namespace RuntimeWeldPrototype
                     }
 
                     string moduleName = module.moduleName ?? String.Empty;
-                    if (module is ModuleWheelBase || moduleName == "ModuleWheelBase")
-                    {
-                        rejection = "Wheels are unsupported: " + partTitle;
-                        return false;
-                    }
-
                     if (module is ModuleAsteroid || module is ModuleComet ||
                         moduleName == "ModuleAsteroid" || moduleName == "ModuleComet")
                     {
@@ -1778,25 +2048,6 @@ namespace RuntimeWeldPrototype
                             rejection = "Same-vessel grapple is unsupported: " + partTitle;
                             return false;
                         }
-
-                        if (GrapplePivotJointField != null)
-                        {
-                            ActiveJointPivot pivot = GrapplePivotJointField.GetValue(grapple) as ActiveJointPivot;
-                            if (pivot != null &&
-                                pivot.driveMode != ActiveJoint.DriveMode.Park &&
-                                pivot.driveMode != ActiveJoint.DriveMode.NoJoint)
-                            {
-                                rejection = "Unlocked grapple pivot is unsupported (lock pivot first): " + partTitle;
-                                return false;
-                            }
-                        }
-                    }
-
-                    if (moduleName.IndexOf("Robotic", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                        moduleName.IndexOf("Servo", StringComparison.OrdinalIgnoreCase) >= 0)
-                    {
-                        rejection = "Robotics/servos are unsupported: " + partTitle + " (" + moduleName + ")";
-                        return false;
                     }
                 }
             }
@@ -1844,15 +2095,46 @@ namespace RuntimeWeldPrototype
 
         internal static int CountTransformParentMismatches(Vessel vessel)
         {
+            WeldedVesselState state = WeldRegistry.Get(vessel);
+            IslandPartition partition = state != null ? state.Partition : IslandPartitioner.Partition(vessel);
+            return CountTransformParentMismatches(vessel, partition);
+        }
+
+        internal static int CountTransformParentMismatches(Vessel vessel, IslandPartition partition)
+        {
             int mismatches = 0;
             for (int i = 0; i < vessel.parts.Count; i++)
             {
                 Part part = vessel.parts[i];
-                if (part != vessel.rootPart &&
-                    (part.parent == null ||
-                     part.partTransform.parent != part.parent.partTransform))
+                if (part == vessel.rootPart)
+                {
+                    continue;
+                }
+
+                if (part.parent == null || part.partTransform.parent == null)
                 {
                     mismatches++;
+                    continue;
+                }
+
+                bool isIslandRoot = partition != null && partition.IsIslandRoot(part);
+                if (!isIslandRoot)
+                {
+                    if (part.partTransform.parent != part.parent.partTransform)
+                    {
+                        mismatches++;
+                    }
+                }
+                else
+                {
+                    // Physical island roots (e.g. wheels or servo moving-side
+                    // children) may live directly under parent.partTransform or
+                    // a child transform such as movingPartObject.
+                    if (part.partTransform.parent != part.parent.partTransform &&
+                        !part.partTransform.parent.IsChildOf(part.parent.partTransform))
+                    {
+                        mismatches++;
+                    }
                 }
             }
 
@@ -1861,24 +2143,41 @@ namespace RuntimeWeldPrototype
 
         internal static int CountColliderBodyMismatches(Vessel vessel)
         {
+            WeldedVesselState state = WeldRegistry.Get(vessel);
+            IslandPartition partition = state != null ? state.Partition : IslandPartitioner.Partition(vessel);
+            return CountColliderBodyMismatches(vessel, partition);
+        }
+
+        internal static int CountColliderBodyMismatches(Vessel vessel, IslandPartition partition)
+        {
             if (vessel == null || vessel.rootPart == null || vessel.rootPart.rb == null)
             {
                 return -1;
             }
 
-            Rigidbody rootBody = vessel.rootPart.rb;
             HashSet<int> colliderIds = new HashSet<int>();
             int mismatches = 0;
             for (int i = 0; i < vessel.parts.Count; i++)
             {
-                Collider[] colliders = vessel.parts[i].GetPartColliders();
+                Part part = vessel.parts[i];
+                WeldedIsland island = partition != null ? partition.GetIsland(part) : null;
+                Rigidbody expectedRb = island != null && island.RootPart != null
+                    ? island.RootPart.rb
+                    : vessel.rootPart.rb;
+                Rigidbody allowedServoRb = island != null && island.RootPart != null &&
+                                           island.IsServoIsland
+                    ? island.RootPart.servoRb
+                    : null;
+
+                Collider[] colliders = part.GetPartColliders();
                 for (int j = 0; j < colliders.Length; j++)
                 {
                     Collider collider = colliders[j];
                     if (collider != null && collider.enabled &&
                         collider.gameObject.activeInHierarchy &&
                         colliderIds.Add(collider.GetInstanceID()) &&
-                        collider.attachedRigidbody != rootBody)
+                        collider.attachedRigidbody != expectedRb &&
+                        (allowedServoRb == null || collider.attachedRigidbody != allowedServoRb))
                     {
                         mismatches++;
                     }
@@ -1886,6 +2185,86 @@ namespace RuntimeWeldPrototype
             }
 
             return mismatches;
+        }
+
+        internal static int CountStrayPhysicsJoints(Vessel vessel, IslandPartition partition)
+        {
+            if (vessel == null || vessel.rootPart == null || partition == null)
+            {
+                return -1;
+            }
+
+            HashSet<int> allowedIds = new HashSet<int>();
+            RoboticsCompat.CollectPreservedServoJointIds(vessel, allowedIds);
+            IslandPartitioner.CollectUnlockedGrappleJointIds(vessel, allowedIds);
+
+            for (int i = 0; i < partition.Islands.Count; i++)
+            {
+                Part root = partition.Islands[i].RootPart;
+                if (root == null || root == vessel.rootPart || root.attachJoint == null)
+                {
+                    continue;
+                }
+
+                for (int j = 0; j < root.attachJoint.joints.Count; j++)
+                {
+                    ConfigurableJoint cj = root.attachJoint.joints[j];
+                    if (cj != null)
+                    {
+                        allowedIds.Add(cj.GetInstanceID());
+                    }
+                }
+            }
+
+            HashSet<int> seenIds = new HashSet<int>();
+            int stray = 0;
+            for (int i = 0; i < vessel.parts.Count; i++)
+            {
+                Joint[] joints = vessel.parts[i].GetComponentsInChildren<Joint>(true);
+                for (int j = 0; j < joints.Length; j++)
+                {
+                    Joint jt = joints[j];
+                    if (jt != null && seenIds.Add(jt.GetInstanceID()) &&
+                        !allowedIds.Contains(jt.GetInstanceID()))
+                    {
+                        stray++;
+                    }
+                }
+            }
+
+            return stray;
+        }
+
+        internal static bool IsConverged(Vessel vessel, IslandPartition partition)
+        {
+            if (vessel == null || vessel.rootPart == null || partition == null ||
+                partition.Islands.Count == 0)
+            {
+                return false;
+            }
+
+            if (TelemetryRecorder.CountPhysicalBodies(vessel) != partition.Islands.Count)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < partition.Islands.Count; i++)
+            {
+                Part root = partition.Islands[i].RootPart;
+                if (root == null || root.rb == null)
+                {
+                    return false;
+                }
+            }
+
+            if (partition.IsSingleIsland && CountPhysicsJoints(vessel) != 0)
+            {
+                return false;
+            }
+
+            return CountTransformParentMismatches(vessel, partition) == 0 &&
+                   CountColliderBodyMismatches(vessel, partition) == 0 &&
+                   CountStrayPhysicsJoints(vessel, partition) == 0;
         }
 
         private static string FormatJointTypeCounts(Dictionary<string, int> counts)

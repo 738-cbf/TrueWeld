@@ -53,7 +53,8 @@ namespace RuntimeWeldPrototype
 
             return part.PhysicsSignificance == 1 &&
                    part.FindModuleImplementing<ModuleDockingNode>() == null &&
-                   part.FindModuleImplementing<ModuleGrappleNode>() == null;
+                   part.FindModuleImplementing<ModuleGrappleNode>() == null &&
+                   !IslandPartitioner.IsBoundaryPart(part);
         }
 
         private static readonly System.Reflection.FieldInfo PartInertiaTensorField =
@@ -112,18 +113,49 @@ namespace RuntimeWeldPrototype
 
         internal static bool Calculate(Vessel vessel, Vector3 com, out Vector3 values, out Quaternion axes)
         {
-            Transform root = vessel.rootPart.partTransform;
+            if (vessel == null || vessel.rootPart == null)
+            {
+                values = Vector3.one;
+                axes = Quaternion.identity;
+                return false;
+            }
+
+            return CalculateForParts(vessel.rootPart, vessel.parts, null, com, out values, out axes);
+        }
+
+        internal static bool CalculateForIsland(WeldedIsland island, Vector3 com, out Vector3 values, out Quaternion axes)
+        {
+            if (island == null || island.RootPart == null)
+            {
+                values = Vector3.one;
+                axes = Quaternion.identity;
+                return false;
+            }
+
+            return CalculateForParts(island.RootPart, island.Parts, island.PartIds, com, out values, out axes);
+        }
+
+        private static bool CalculateForParts(
+            Part rootPart,
+            System.Collections.Generic.List<Part> parts,
+            System.Collections.Generic.HashSet<uint> allowedPartIds,
+            Vector3 com,
+            out Vector3 values,
+            out Quaternion axes)
+        {
+            Transform root = rootPart.partTransform;
             Quaternion worldToRoot = Quaternion.Inverse(root.rotation);
             var tensor = new Matrix4x4();
             int bodies = 0;
-            foreach (Part part in vessel.parts)
+            for (int i = 0; i < parts.Count; i++)
             {
+                Part part = parts[i];
                 StockInertia source;
                 if (!Originals.TryGetValue(part, out source)) continue;
                 bodies++;
                 // A stock physicsless accessory contributed to its parent's
                 // Rigidbody. Don't invent an extra intrinsic tensor for it.
-                float mass = GroupMass(part);
+                float mass = GroupMass(part, allowedPartIds);
                 Vector3 displacement = root.InverseTransformPoint(
                     part.partTransform.TransformPoint(source.center)) - com;
                 Quaternion orientation = worldToRoot * part.partTransform.rotation * source.rotation;
@@ -143,13 +175,14 @@ namespace RuntimeWeldPrototype
             return PrincipalAxes(tensor, out values, out axes) && bodies > 0;
         }
 
-        private static float GroupMass(Part part)
+        private static float GroupMass(Part part, System.Collections.Generic.HashSet<uint> allowedPartIds)
         {
             float mass = part.mass + part.resourceMass;
             foreach (Part child in part.children)
             {
+                if (allowedPartIds != null && !allowedPartIds.Contains(child.flightID)) continue;
                 StockInertia existing;
-                if (!Originals.TryGetValue(child, out existing)) mass += GroupMass(child);
+                if (!Originals.TryGetValue(child, out existing)) mass += GroupMass(child, allowedPartIds);
             }
             return mass;
         }

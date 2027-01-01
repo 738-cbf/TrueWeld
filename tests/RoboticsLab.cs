@@ -312,7 +312,7 @@ public class RoboticsLab : MonoBehaviour
         list.Add(CreatePartNode("structuralIBeam2", idBase + 6, 5, new Vector3(0f, beamY, 0f), flip, 0, null,
             new[] { "bottom,5", "top,8" }, 0.1f));
 
-        ConfigNode armBat = CreatePartNode("batteryPack", idBase + 7, 6, new Vector3(0.2f, 0f, 0f), Quaternion.identity, 1, "srfAttach,6", null, 0.005f);
+        ConfigNode armBat = CreatePartNode("batteryPack", idBase + 7, 6, new Vector3(0.2f, beamY, 0f), Quaternion.identity, 1, "srfAttach,6", null, 0.005f);
         AddElectricCharge(armBat, 500, 500);
         list.Add(armBat);
 
@@ -328,7 +328,7 @@ public class RoboticsLab : MonoBehaviour
         list.Add(CreatePartNode("structuralPanel1", idBase + 10, 9, new Vector3(0f, effY, 0f), flip, 0, null,
             new[] { "bottom,9" }, 0.075f));
 
-        ConfigNode effBat = CreatePartNode("batteryPack", idBase + 11, 10, new Vector3(0.25f, 0f, 0f), Quaternion.identity, 1, "srfAttach,10", null, 0.005f);
+        ConfigNode effBat = CreatePartNode("batteryPack", idBase + 11, 10, new Vector3(0.25f, effY, 0f), Quaternion.identity, 1, "srfAttach,10", null, 0.005f);
         AddElectricCharge(effBat, 500, 500);
         list.Add(effBat);
 
@@ -576,7 +576,9 @@ public class RoboticsLab : MonoBehaviour
                 float gap = Vector3.Distance(ds.nodeTransform.position, dp.nodeTransform.position);
                 float dot = Vector3.Dot(ds.nodeTransform.forward, -dp.nodeTransform.forward);
                 Log("DOCK_APPROACH i=" + i + " gap=" + gap.ToString("F3") + " dot=" + dot.ToString("F3") +
-                    " ds=" + ds.state + " dp=" + dp.state);
+                    " ds=" + ds.state + "(en=" + ds.enabled + ",ports=" + station.dockingPorts.Count + ",pState=" + stationPort.State + ")" +
+                    " dp=" + dp.state + "(en=" + dp.enabled + ",ports=" + probe.dockingPorts.Count + ",pState=" + probePort.State + ")" +
+                    " other=" + (ds.otherNode != null) + "/" + (dp.otherNode != null));
             }
             yield return Step;
         }
@@ -642,6 +644,8 @@ public class RoboticsLab : MonoBehaviour
 
             hinge.targetAngle = 45f;
             piston.targetExtension = 0.8f;
+            MethodInfo updateTargetPos = typeof(ModuleRoboticServoPiston).GetMethod("UpdateTargetPosition", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            if (updateTargetPos != null) updateTargetPos.Invoke(piston, null);
             roto.targetAngle = 60f;
             for (int i = 0; i < 200; i++) yield return Step;
 

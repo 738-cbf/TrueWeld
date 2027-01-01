@@ -285,36 +285,37 @@ public class WheelLab : MonoBehaviour
         ConfigNode panel = CreatePartNode("structuralPanel1", idBase + 1, 0, new Vector3(0f, -0.09f, 0f), Quaternion.identity, 0, null, "top,0", 0.075f);
         list.Add(panel);
 
-        // Two radial panels extending forward/back for stable wheelbase
-        ConfigNode fwdPanel = CreatePartNode("structuralPanel1", idBase + 2, 1, new Vector3(0f, 0f, 1.0f), Quaternion.identity, 1, "srfAttach,1", null, 0.075f);
-        ConfigNode aftPanel = CreatePartNode("structuralPanel1", idBase + 3, 1, new Vector3(0f, 0f, -1.0f), Quaternion.identity, 1, "srfAttach,1", null, 0.075f);
+        // Two radial panels extending forward/back for stable 2m wheelbase (vessel-root space!)
+        ConfigNode fwdPanel = CreatePartNode("structuralPanel1", idBase + 2, 1, new Vector3(0f, -0.09f, 1.0f), Quaternion.identity, 1, "srfAttach,1", null, 0.075f);
+        ConfigNode aftPanel = CreatePartNode("structuralPanel1", idBase + 3, 1, new Vector3(0f, -0.09f, -1.0f), Quaternion.identity, 1, "srfAttach,1", null, 0.075f);
         list.Add(fwdPanel);
         list.Add(aftPanel);
 
         // Batteries (massive EC reserve so motor drive never drains out)
-        ConfigNode bat1 = CreatePartNode("batteryPack", idBase + 4, 2, new Vector3(0f, 0.1f, 0f), Quaternion.identity, 1, "srfAttach,2", null, 0.005f);
+        ConfigNode bat1 = CreatePartNode("batteryPack", idBase + 4, 2, new Vector3(0f, 0.01f, 1.0f), Quaternion.identity, 1, "srfAttach,2", null, 0.005f);
         AddElectricCharge(bat1, 2000, 2000);
-        ConfigNode bat2 = CreatePartNode("batteryPack", idBase + 5, 3, new Vector3(0f, 0.1f, 0f), Quaternion.identity, 1, "srfAttach,3", null, 0.005f);
+        ConfigNode bat2 = CreatePartNode("batteryPack", idBase + 5, 3, new Vector3(0f, 0.01f, -1.0f), Quaternion.identity, 1, "srfAttach,3", null, 0.005f);
         AddElectricCharge(bat2, 2000, 2000);
         list.Add(bat1);
         list.Add(bat2);
 
         // Two non-wheel chassis structural parts
-        ConfigNode nose = CreatePartNode("batteryPack", idBase + 6, 2, new Vector3(0f, 0.0f, 0.45f), Quaternion.identity, 1, "srfAttach,2", null, 0.005f);
+        ConfigNode nose = CreatePartNode("batteryPack", idBase + 6, 2, new Vector3(0f, -0.09f, 1.45f), Quaternion.identity, 1, "srfAttach,2", null, 0.005f);
         AddElectricCharge(nose, 500, 500);
-        ConfigNode tail = CreatePartNode("batteryPack", idBase + 7, 3, new Vector3(0f, 0.0f, -0.45f), Quaternion.identity, 1, "srfAttach,3", null, 0.005f);
+        ConfigNode tail = CreatePartNode("batteryPack", idBase + 7, 3, new Vector3(0f, -0.09f, -1.45f), Quaternion.identity, 1, "srfAttach,3", null, 0.005f);
         AddElectricCharge(tail, 500, 500);
         list.Add(nose);
         list.Add(tail);
 
-        // 4 roverWheel1 attached symmetrically to fwdPanel (2) and aftPanel (3)
-        // Left wheels rotate 180° around Y so attachment node faces inward (+X/-X)
+        // 4 roverWheel1 attached symmetrically to fwdPanel (2, z=+1) and aftPanel (3, z=-1)
+        // Left wheels use identity (+X faces inward), right wheels rotate 180 deg around Y (-X faces inward).
+        // Positions are in vessel-root space so front/rear axles are 2.0m apart!
         Quaternion leftRot = Quaternion.identity;
         Quaternion rightRot = Quaternion.Euler(0f, 180f, 0f);
-        list.Add(CreatePartNode("roverWheel1", idBase + 8, 2, new Vector3(-0.81f, -0.32f, 0f), leftRot, 1, "srfAttach,2", null, 0.075f));
-        list.Add(CreatePartNode("roverWheel1", idBase + 9, 2, new Vector3(0.81f, -0.32f, 0f), rightRot, 1, "srfAttach,2", null, 0.075f));
-        list.Add(CreatePartNode("roverWheel1", idBase + 10, 3, new Vector3(-0.81f, -0.32f, 0f), leftRot, 1, "srfAttach,3", null, 0.075f));
-        list.Add(CreatePartNode("roverWheel1", idBase + 11, 3, new Vector3(0.81f, -0.32f, 0f), rightRot, 1, "srfAttach,3", null, 0.075f));
+        list.Add(CreatePartNode("roverWheel1", idBase + 8, 2, new Vector3(-0.81f, -0.41f, 1.0f), leftRot, 1, "srfAttach,2", null, 0.075f));
+        list.Add(CreatePartNode("roverWheel1", idBase + 9, 2, new Vector3(0.81f, -0.41f, 1.0f), rightRot, 1, "srfAttach,2", null, 0.075f));
+        list.Add(CreatePartNode("roverWheel1", idBase + 10, 3, new Vector3(-0.81f, -0.41f, -1.0f), leftRot, 1, "srfAttach,3", null, 0.075f));
+        list.Add(CreatePartNode("roverWheel1", idBase + 11, 3, new Vector3(0.81f, -0.41f, -1.0f), rightRot, 1, "srfAttach,3", null, 0.075f));
 
         return list;
     }
@@ -334,18 +335,18 @@ public class WheelLab : MonoBehaviour
         AddElectricCharge(bat1, 500, 500);
         ConfigNode bat2 = CreatePartNode("batteryPack", idBase + 3, 0, new Vector3(-0.45f, 0f, 0f), Quaternion.identity, 1, "srfAttach,0", null, 0.005f);
         AddElectricCharge(bat2, 500, 500);
-        ConfigNode p2 = CreatePartNode("structuralPanel1", idBase + 4, 1, new Vector3(0.6f, 0f, 0f), Quaternion.identity, 1, "srfAttach,1", null, 0.075f);
-        ConfigNode p3 = CreatePartNode("structuralPanel1", idBase + 5, 1, new Vector3(-0.6f, 0f, 0f), Quaternion.identity, 1, "srfAttach,1", null, 0.075f);
+        ConfigNode p2 = CreatePartNode("structuralPanel1", idBase + 4, 1, new Vector3(0.6f, -0.43f, 0f), Quaternion.identity, 1, "srfAttach,1", null, 0.075f);
+        ConfigNode p3 = CreatePartNode("structuralPanel1", idBase + 5, 1, new Vector3(-0.6f, -0.43f, 0f), Quaternion.identity, 1, "srfAttach,1", null, 0.075f);
         list.Add(bat1);
         list.Add(bat2);
         list.Add(p2);
         list.Add(p3);
 
-        // 4 retractable landing gear (GearSmall) facing downward under the panels
-        list.Add(CreatePartNode("GearSmall", idBase + 6, 4, new Vector3(0.3f, -0.04f, 0.35f), Quaternion.identity, 1, "srfAttach,4", null, 0.04f));
-        list.Add(CreatePartNode("GearSmall", idBase + 7, 4, new Vector3(0.3f, -0.04f, -0.35f), Quaternion.identity, 1, "srfAttach,4", null, 0.04f));
-        list.Add(CreatePartNode("GearSmall", idBase + 8, 5, new Vector3(-0.3f, -0.04f, 0.35f), Quaternion.identity, 1, "srfAttach,5", null, 0.04f));
-        list.Add(CreatePartNode("GearSmall", idBase + 9, 5, new Vector3(-0.3f, -0.04f, -0.35f), Quaternion.identity, 1, "srfAttach,5", null, 0.04f));
+        // 4 retractable landing gear (GearSmall) facing downward under the panels (vessel-root space!)
+        list.Add(CreatePartNode("GearSmall", idBase + 6, 4, new Vector3(0.9f, -0.47f, 0.35f), Quaternion.identity, 1, "srfAttach,4", null, 0.04f));
+        list.Add(CreatePartNode("GearSmall", idBase + 7, 4, new Vector3(0.9f, -0.47f, -0.35f), Quaternion.identity, 1, "srfAttach,4", null, 0.04f));
+        list.Add(CreatePartNode("GearSmall", idBase + 8, 5, new Vector3(-0.9f, -0.47f, 0.35f), Quaternion.identity, 1, "srfAttach,5", null, 0.04f));
+        list.Add(CreatePartNode("GearSmall", idBase + 9, 5, new Vector3(-0.9f, -0.47f, -0.35f), Quaternion.identity, 1, "srfAttach,5", null, 0.04f));
 
         return list;
     }

@@ -253,7 +253,7 @@ public class WheelLab : MonoBehaviour
     {
         // 12 parts: 8 chassis parts welded to 1 island + 4 roverWheel1 leaf islands = 5 bodies / 4 attach joints
         List<ConfigNode> list = new List<ConfigNode>();
-        ConfigNode root = CreatePartNode("probeCoreOcto2_v2", idBase + 0, 0, Vector3.zero, Quaternion.identity, 0, null, "bottom," + 1, 0.04f);
+        ConfigNode root = CreatePartNode("probeCoreOcto2.v2", idBase + 0, 0, Vector3.zero, Quaternion.identity, 0, null, "bottom," + 1, 0.04f);
         AddElectricCharge(root, 100, 100);
         list.Add(root);
 
@@ -299,7 +299,7 @@ public class WheelLab : MonoBehaviour
     {
         // 10 parts: 6 body parts welded to 1 island + 4 GearSmall leaf islands = 5 bodies / 4 attach joints
         List<ConfigNode> list = new List<ConfigNode>();
-        ConfigNode pod = CreatePartNode("mk1pod_v2", idBase + 0, 0, Vector3.zero, Quaternion.identity, 0, null, "bottom,1", 0.8f);
+        ConfigNode pod = CreatePartNode("mk1pod.v2", idBase + 0, 0, Vector3.zero, Quaternion.identity, 0, null, "bottom,1", 0.8f);
         AddElectricCharge(pod, 200, 200);
         list.Add(pod);
 

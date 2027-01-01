@@ -260,7 +260,7 @@ public class RoboticsLab : MonoBehaviour
         // Total: 12 parts -> 6 islands (hull + hinge + beam + piston + rotoServo + endEffector)!
         List<ConfigNode> list = new List<ConfigNode>();
 
-        ConfigNode pod = CreatePartNode("mk1pod_v2", idBase + 0, 0, Vector3.zero, Quaternion.identity, 0, null,
+        ConfigNode pod = CreatePartNode("mk1pod.v2", idBase + 0, 0, Vector3.zero, Quaternion.identity, 0, null,
             new[] { "top,1", "bottom,4" }, 0.8f);
         AddElectricCharge(pod, 500, 500);
         list.Add(pod);
@@ -281,7 +281,7 @@ public class RoboticsLab : MonoBehaviour
         // Attach hinge upside-down? Keep upright by placing below panel at bottom-to-bottom offset using 180° X flip!
         float hingeY = -0.4325379f - 0.0275f - 0.3125f;
         Quaternion flip = Quaternion.Euler(180f, 0f, 0f);
-        list.Add(CreatePartNode("hinge_01", idBase + 5, 4, new Vector3(0f, hingeY, 0f), flip, 0, null,
+        list.Add(CreatePartNode("hinge.01", idBase + 5, 4, new Vector3(0f, hingeY, 0f), flip, 0, null,
             new[] { "bottom,4", "top,6" }, 0.08f));
 
         float beamY = hingeY - 0.3125f - 1.598274f;
@@ -293,11 +293,11 @@ public class RoboticsLab : MonoBehaviour
         list.Add(armBat);
 
         float pistonY = beamY - 1.598274f - 0.85214f;
-        list.Add(CreatePartNode("piston_01", idBase + 8, 6, new Vector3(0f, pistonY, 0f), flip, 0, null,
+        list.Add(CreatePartNode("piston.01", idBase + 8, 6, new Vector3(0f, pistonY, 0f), flip, 0, null,
             new[] { "bottom,6", "top,9" }, 0.06f));
 
         float servoY = pistonY - 1.30408f;
-        list.Add(CreatePartNode("rotoServo_02", idBase + 9, 8, new Vector3(0f, servoY, 0f), flip, 0, null,
+        list.Add(CreatePartNode("rotoServo.02", idBase + 9, 8, new Vector3(0f, servoY, 0f), flip, 0, null,
             new[] { "bottom,8", "top,10" }, 0.05f));
 
         float effY = servoY - 0.21796f - 0.0275f;
@@ -315,7 +315,7 @@ public class RoboticsLab : MonoBehaviour
     {
         // Pure rigid 4-part probe -> welds to 1 body!
         List<ConfigNode> list = new List<ConfigNode>();
-        ConfigNode core = CreatePartNode("probeCoreOcto2_v2", idBase + 0, 0, Vector3.zero, Quaternion.identity, 0, null,
+        ConfigNode core = CreatePartNode("probeCoreOcto2.v2", idBase + 0, 0, Vector3.zero, Quaternion.identity, 0, null,
             new[] { "top,1" }, 0.04f);
         AddElectricCharge(core, 200, 200);
         list.Add(core);

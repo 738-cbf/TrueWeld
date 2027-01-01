@@ -126,59 +126,51 @@ public class RoboticsLab : MonoBehaviour
         string name, uint uid, int parentIdx, Vector3 pos, Quaternion rot,
         int attachMode, string srfN, string[] attNs, float mass)
     {
-        ConfigNode p = new ConfigNode("PART");
-        p.AddValue("name", name);
-        p.AddValue("cid", uid);
-        p.AddValue("uid", uid);
-        p.AddValue("mid", uid);
-        p.AddValue("persistentId", uid);
-        p.AddValue("launchID", 1);
-        p.AddValue("parent", parentIdx);
-        p.AddValue("position", pos.x.ToString("R", CultureInfo.InvariantCulture) + "," +
+        ConfigNode p = ProtoVessel.CreatePartNode(name, uid, null);
+        p.SetValue("name", name, true);
+        p.SetValue("uid", uid.ToString(CultureInfo.InvariantCulture), true);
+        p.SetValue("mid", uid.ToString(CultureInfo.InvariantCulture), true);
+        p.SetValue("persistentId", uid.ToString(CultureInfo.InvariantCulture), true);
+        p.SetValue("cid", unchecked((uint)name.GetHashCode()).ToString(CultureInfo.InvariantCulture), true);
+        p.SetValue("parent", parentIdx.ToString(CultureInfo.InvariantCulture), true);
+        p.SetValue("position", pos.x.ToString("R", CultureInfo.InvariantCulture) + "," +
                                pos.y.ToString("R", CultureInfo.InvariantCulture) + "," +
-                               pos.z.ToString("R", CultureInfo.InvariantCulture));
-        p.AddValue("rotation", rot.x.ToString("R", CultureInfo.InvariantCulture) + "," +
+                               pos.z.ToString("R", CultureInfo.InvariantCulture), true);
+        p.SetValue("rotation", rot.x.ToString("R", CultureInfo.InvariantCulture) + "," +
                                rot.y.ToString("R", CultureInfo.InvariantCulture) + "," +
                                rot.z.ToString("R", CultureInfo.InvariantCulture) + "," +
-                               rot.w.ToString("R", CultureInfo.InvariantCulture));
-        p.AddValue("mirror", "1,1,1");
-        p.AddValue("symMethod", "Radial");
-        p.AddValue("istg", -1);
-        p.AddValue("resPri", 0);
-        p.AddValue("dstg", 0);
-        p.AddValue("sqor", -1);
-        p.AddValue("sepI", -1);
-        p.AddValue("sidx", -1);
-        p.AddValue("attm", attachMode);
-        p.AddValue("sameVesselCollision", "False");
+                               rot.w.ToString("R", CultureInfo.InvariantCulture), true);
+        p.SetValue("attm", attachMode.ToString(CultureInfo.InvariantCulture), true);
+        p.SetValue("sameVesselCollision", "False", true);
+        p.SetValue("attached", "True", true);
+        p.SetValue("autostrutMode", "Off", true);
+        p.SetValue("rigidAttachment", "False", true);
+        p.SetValue("mass", mass.ToString("R", CultureInfo.InvariantCulture), true);
+        p.SetValue("rTrf", name, true);
+
+        p.RemoveValues("srfN");
+        p.RemoveValues("attN");
         if (!String.IsNullOrEmpty(srfN)) p.AddValue("srfN", srfN);
         if (attNs != null)
         {
             for (int i = 0; i < attNs.Length; i++) p.AddValue("attN", attNs[i]);
         }
-        p.AddValue("mass", mass.ToString("R", CultureInfo.InvariantCulture));
-        p.AddValue("shielded", "False");
-        p.AddValue("temp", 288);
-        p.AddValue("tempExt", 288);
-        p.AddValue("tempExtUnexp", 288);
-        p.AddValue("staticPressureAtm", 0);
-        p.AddValue("expt", 0.5);
-        p.AddValue("state", 0);
-        p.AddValue("PreFailState", 0);
-        p.AddValue("attached", "True");
-        p.AddValue("autostrutMode", "Off");
-        p.AddValue("rigidAttachment", "False");
-        p.AddValue("flag", "Squad/Flags/default");
-        p.AddValue("rTrf", name);
-        p.AddValue("modCost", 0);
-        p.AddNode("EVENTS");
-        p.AddNode("ACTIONS");
-        p.AddNode("PARTDATA");
         return p;
     }
 
     private static void AddElectricCharge(ConfigNode partNode, double amount, double maxAmount)
     {
+        ConfigNode[] existing = partNode.GetNodes("RESOURCE");
+        for (int i = 0; i < existing.Length; i++)
+        {
+            if (existing[i].GetValue("name") == "ElectricCharge")
+            {
+                existing[i].SetValue("amount", amount.ToString("R", CultureInfo.InvariantCulture), true);
+                existing[i].SetValue("maxAmount", maxAmount.ToString("R", CultureInfo.InvariantCulture), true);
+                return;
+            }
+        }
+
         ConfigNode res = partNode.AddNode("RESOURCE");
         res.AddValue("name", "ElectricCharge");
         res.AddValue("amount", amount.ToString("R", CultureInfo.InvariantCulture));
@@ -419,13 +411,17 @@ public class RoboticsLab : MonoBehaviour
 
     private IEnumerator RunSafe(IEnumerator routine, string label)
     {
-        while (true)
+        Stack<IEnumerator> stack = new Stack<IEnumerator>();
+        stack.Push(routine);
+        while (stack.Count > 0)
         {
+            IEnumerator top = stack.Peek();
             object current;
+            bool moved;
             try
             {
-                if (!routine.MoveNext()) yield break;
-                current = routine.Current;
+                moved = top.MoveNext();
+                current = moved ? top.Current : null;
             }
             catch (Exception ex)
             {
@@ -433,6 +429,20 @@ public class RoboticsLab : MonoBehaviour
                 Log("EXCEPTION in " + label + ": " + ex);
                 yield break;
             }
+
+            if (!moved)
+            {
+                stack.Pop();
+                continue;
+            }
+
+            IEnumerator nested = current as IEnumerator;
+            if (nested != null)
+            {
+                stack.Push(nested);
+                continue;
+            }
+
             yield return current;
         }
     }

@@ -62,6 +62,7 @@ $compilerArguments = @(
     (Join-Path $projectRoot "src\GrappleNodePatch.cs"),
     (Join-Path $projectRoot "src\InertiaPropertiesPatch.cs"),
     (Join-Path $projectRoot "src\MassPropertiesPatch.cs"),
+    (Join-Path $projectRoot "src\MultiplayerCompat.cs"),
     (Join-Path $projectRoot "src\ProceduralFairingPatch.cs"),
     (Join-Path $projectRoot "src\RuntimeWeldController.cs"),
     (Join-Path $projectRoot "src\RuntimeWeldSettings.cs"),

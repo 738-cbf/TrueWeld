@@ -542,6 +542,20 @@ public class WheelLab : MonoBehaviour
         Check(rColBad == 0, "rover colBad=0 got " + rColBad);
         Check(IsFinite(rover.localCoM) && IsFinite(rover.MOI), "rover finite CoM/MOI");
 
+        // Wait for settlement, then orient rover strictly upright to Kerbin's
+        // local Runway surface normal (CreateVesselNode rot is planetarium space,
+        // so Euler(0,90,0) at Kerbin's equator is sideways!).
+        Vector3 surfUp = (rover.GetWorldPos3D() - rover.mainBody.position).normalized;
+        Vector3 east = Vector3.Cross(rover.mainBody.transform.up, surfUp).normalized;
+        if (east.sqrMagnitude < 0.01f) east = Vector3.ProjectOnPlane(Vector3.right, surfUp).normalized;
+        if (Vector3.Dot(rover.ReferenceTransform.up, surfUp) < 0.98f)
+        {
+            rover.SetRotation(Quaternion.LookRotation(east, surfUp));
+            rover.Translate(surfUp * 1.0f);
+            Physics.SyncTransforms();
+            for (int i = 0; i < 90; i++) yield return Step;
+        }
+
         // Release brakes and drive forward
         rover.ActionGroups.SetGroup(KSPActionGroup.Brakes, false);
         List<ModuleWheelBase> wheelBases = rover.FindPartModulesImplementing<ModuleWheelBase>();
@@ -553,7 +567,9 @@ public class WheelLab : MonoBehaviour
         Vector3 startFwd = Vector3.ProjectOnPlane(rover.ReferenceTransform.forward, upVec).normalized;
         if (startFwd.sqrMagnitude < 0.01f)
             startFwd = Vector3.ProjectOnPlane(rover.transform.forward, upVec).normalized;
-        Log("ROVER_WHEELS count=" + wheelBases.Count + " grounded=" + groundedAtStart + " motorsEnabled=" + motorsEnabled);
+        Log("ROVER_WHEELS count=" + wheelBases.Count + " grounded=" + groundedAtStart +
+            " motorsEnabled=" + motorsEnabled +
+            " upDot=" + Vector3.Dot(rover.ReferenceTransform.up, upVec).ToString("F3"));
         float maxFwdSpeed = 0f;
         float maxReverseSpeed = 0f;
         float maxSteerAngle = 0f;
@@ -654,6 +670,18 @@ public class WheelLab : MonoBehaviour
         Check(lAttach == 4, "lander attachJoints=4 got " + lAttach);
         Check(lColBad == 0, "lander colBad=0 got " + lColBad);
         Check(IsFinite(lander.localCoM) && IsFinite(lander.MOI), "lander finite CoM/MOI");
+
+        // Settle lander strictly upright on its 4 GearSmall legs before cycling gear
+        Vector3 lUp = (lander.GetWorldPos3D() - lander.mainBody.position).normalized;
+        Vector3 lEast = Vector3.Cross(lander.mainBody.transform.up, lUp).normalized;
+        if (lEast.sqrMagnitude < 0.01f) lEast = Vector3.ProjectOnPlane(Vector3.right, lUp).normalized;
+        if (Vector3.Dot(lander.ReferenceTransform.up, lUp) < 0.98f)
+        {
+            lander.SetRotation(Quaternion.LookRotation(lEast, lUp));
+            lander.Translate(lUp * 1.0f);
+            Physics.SyncTransforms();
+            for (int i = 0; i < 60; i++) yield return Step;
+        }
 
         // Retract & deploy landing gear directly via ActionToggle so
         // initial Gear action group state cannot swallow the first toggle.

@@ -569,16 +569,28 @@ public class RoboticsLab : MonoBehaviour
         probe.Translate(ds.nodeTransform.position + ds.nodeTransform.forward * 0.55f - dp.nodeTransform.position);
         probe.ChangeWorldVelocity(station.rootPart.rb.velocity - probe.rootPart.rb.velocity - ds.nodeTransform.forward * 0.15f);
         Physics.SyncTransforms();
+        FieldInfo physLessField = typeof(ModuleDockingNode).GetField("physicsLessMode", BindingFlags.Instance | BindingFlags.NonPublic);
+        FieldInfo fsmField = typeof(ModuleDockingNode).GetField("fsm", BindingFlags.Instance | BindingFlags.NonPublic);
+        MethodInfo checkContactMethod = typeof(ModuleDockingNode).GetMethod("CheckDockContact", BindingFlags.Instance | BindingFlags.NonPublic);
         for (int i = 0; i < 450 && probePort.vessel != stationPort.vessel; i++)
         {
             if (i == 0 || i % 75 == 0)
             {
                 float gap = Vector3.Distance(ds.nodeTransform.position, dp.nodeTransform.position);
                 float dot = Vector3.Dot(ds.nodeTransform.forward, -dp.nodeTransform.forward);
+                bool sPhysLess = physLessField != null && (bool)physLessField.GetValue(ds);
+                bool pPhysLess = physLessField != null && (bool)physLessField.GetValue(dp);
+                KerbalFSM sFsm = fsmField != null ? fsmField.GetValue(ds) as KerbalFSM : null;
+                KerbalFSM pFsm = fsmField != null ? fsmField.GetValue(dp) as KerbalFSM : null;
+                string sTypes = ds.nodeTypes != null ? String.Join(",", ds.nodeTypes.ToArray()) : "null";
+                string pTypes = dp.nodeTypes != null ? String.Join(",", dp.nodeTypes.ToArray()) : "null";
+                object contactOk = checkContactMethod != null
+                    ? checkContactMethod.Invoke(ds, new object[] { dp, ds.acquireRange, ds.acquireMinFwdDot, ds.acquireMinRollDot })
+                    : "n/a";
                 Log("DOCK_APPROACH i=" + i + " gap=" + gap.ToString("F3") + " dot=" + dot.ToString("F3") +
-                    " ds=" + ds.state + "(en=" + ds.enabled + ",ports=" + station.dockingPorts.Count + ",pState=" + stationPort.State + ")" +
-                    " dp=" + dp.state + "(en=" + dp.enabled + ",ports=" + probe.dockingPorts.Count + ",pState=" + probePort.State + ")" +
-                    " other=" + (ds.otherNode != null) + "/" + (dp.otherNode != null));
+                    " ds=" + ds.state + "(pl=" + sPhysLess + ",fsm=" + (sFsm != null ? sFsm.currentStateName : "null") + ",t=[" + sTypes + "],ar=" + ds.acquireRange.ToString("F2") + ")" +
+                    " dp=" + dp.state + "(pl=" + pPhysLess + ",fsm=" + (pFsm != null ? pFsm.currentStateName : "null") + ",t=[" + pTypes + "])" +
+                    " contact=" + contactOk + " other=" + (ds.otherNode != null) + "/" + (dp.otherNode != null));
             }
             yield return Step;
         }
@@ -644,8 +656,8 @@ public class RoboticsLab : MonoBehaviour
 
             hinge.targetAngle = 45f;
             piston.targetExtension = 0.8f;
-            MethodInfo updateTargetPos = typeof(ModuleRoboticServoPiston).GetMethod("UpdateTargetPosition", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-            if (updateTargetPos != null) updateTargetPos.Invoke(piston, null);
+            MethodInfo updateTargetPos = typeof(ModuleRoboticServoPiston).GetMethod("UpdateTargetPosition", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, new[] { typeof(object) }, null);
+            if (updateTargetPos != null) updateTargetPos.Invoke(piston, new object[] { null });
             roto.targetAngle = 60f;
             for (int i = 0; i < 200; i++) yield return Step;
 

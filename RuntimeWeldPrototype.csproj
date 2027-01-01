@@ -74,14 +74,17 @@
     <Compile Include="src\FlightIntegratorTimingPatch.cs" />
     <Compile Include="src\GrappleNodePatch.cs" />
     <Compile Include="src\InertiaPropertiesPatch.cs" />
+    <Compile Include="src\IslandPartitioner.cs" />
     <Compile Include="src\MassPropertiesPatch.cs" />
     <Compile Include="src\ProceduralFairingPatch.cs" />
+    <Compile Include="src\RoboticsCompat.cs" />
     <Compile Include="src\RuntimeWeldController.cs" />
     <Compile Include="src\RuntimeWeldSettings.cs" />
     <Compile Include="src\StockInertia.cs" />
     <Compile Include="src\TelemetryRecorder.cs" />
     <Compile Include="src\VesselPhysicsStatsPatch.cs" />
     <Compile Include="src\WeldRegistry.cs" />
+    <Compile Include="src\WheelCompat.cs" />
   </ItemGroup>
 
   <Target Name="ValidateKspPath" BeforeTargets="ResolveAssemblyReferences">

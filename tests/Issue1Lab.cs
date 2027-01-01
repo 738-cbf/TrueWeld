@@ -186,6 +186,13 @@ public class Issue1Lab : MonoBehaviour
         HighLogic.SaveFolder = Folder;
         Game g = GamePersistence.LoadGame(name, Folder, true, false);
         if (g == null) throw new Exception("Failed to load fixture: " + name);
+        // Legacy Issue #1 fixtures used roverWheel2, which is now supported by
+        // multi-island welding. Ensure KerbalSeat (seatExternalCmd, still
+        // intentionally ineligible) is tested instead.
+        if (name == "issue1-fixture" || name == "issue1-grapple-fixture")
+        {
+            ReplaceLegacyWheelWithSeat(g);
+        }
         g.startScene = GameScenes.FLIGHT;
         HighLogic.CurrentGame = g;
         g.Start();
@@ -194,6 +201,32 @@ public class Issue1Lab : MonoBehaviour
             yield return null;
         if (HighLogic.SaveFolder != Folder) throw new Exception("Wrong save folder: " + HighLogic.SaveFolder);
         for (int i = 0; i < 15; i++) yield return Step;
+    }
+
+    private static void ReplaceLegacyWheelWithSeat(Game g)
+    {
+        if (g == null || g.flightState == null || g.flightState.protoVessels == null) return;
+        for (int i = 0; i < g.flightState.protoVessels.Count; i++)
+        {
+            ProtoVessel pv = g.flightState.protoVessels[i];
+            if (pv == null || pv.vesselName != "Docking Test B") continue;
+            for (int j = 0; j < pv.protoPartSnapshots.Count; j++)
+            {
+                ProtoPartSnapshot pps = pv.protoPartSnapshots[j];
+                if (pps != null && pps.partName == "roverWheel2")
+                {
+                    pps.partName = "seatExternalCmd";
+                    pps.partInfo = PartLoader.getPartInfoByName("seatExternalCmd");
+                    pps.mass = 0.05f;
+                    pps.modules.Clear();
+                    ConfigNode mod = new ConfigNode("MODULE");
+                    mod.AddValue("name", "KerbalSeat");
+                    mod.AddValue("isEnabled", "True");
+                    pps.modules.Add(new ProtoPartModuleSnapshot(mod));
+                    Log("Replaced legacy roverWheel2 with seatExternalCmd on Docking Test B");
+                }
+            }
+        }
     }
 
     private IEnumerator WaitForAutoWeld(Vessel v, int maxSteps, string label)
@@ -333,7 +366,7 @@ public class Issue1Lab : MonoBehaviour
         {
             SetEnabledSetting(true);
 
-            // === SCENARIO 1: Forward dock (welded A -> ineligible B w/ roverWheel2) ===
+            // === SCENARIO 1: Forward dock (welded A -> ineligible B w/ seatExternalCmd) ===
             executedScenarios++;
             Log("=== SCENARIO 1: forward_dock_ineligible ===");
             yield return LoadFixture("issue1-fixture");
@@ -341,6 +374,7 @@ public class Issue1Lab : MonoBehaviour
             Vessel b = FlightGlobals.VesselsLoaded.Single(x => x.vesselName == "Docking Test B");
             yield return WaitForAutoWeld(a, 120, "s1_A");
             AssertWeldedInvariant(a, "s1_A");
+            Check(b.FindPartModulesImplementing<KerbalSeat>().Count > 0, "s1_B has KerbalSeat (seatExternalCmd)");
             Check(!IsWelded(b) && CountBodies(b) == 4 && CountAttachJoints(b) == 3, "s1_B stock unwelded (4/3)");
             Part pa = a.parts.Single(x => x.flightID == 3465682425u);
             Part pb = b.parts.Single(x => x.flightID == 4034092964u);
@@ -409,7 +443,7 @@ public class Issue1Lab : MonoBehaviour
             }
             yield return new WaitForSecondsRealtime(3);
 
-            // === SCENARIO 3: Cross-vessel Klaw grapple (welded A w/ Klaw -> ineligible B w/ roverWheel2) ===
+            // === SCENARIO 3: Cross-vessel Klaw grapple (welded A w/ Klaw -> ineligible B w/ seatExternalCmd) ===
             executedScenarios++;
             Log("=== SCENARIO 3: grapple_ineligible ===");
             yield return LoadFixture("issue1-grapple-fixture");

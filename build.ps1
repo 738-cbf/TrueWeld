@@ -61,14 +61,17 @@ $compilerArguments = @(
     (Join-Path $projectRoot "src\FlightIntegratorTimingPatch.cs"),
     (Join-Path $projectRoot "src\GrappleNodePatch.cs"),
     (Join-Path $projectRoot "src\InertiaPropertiesPatch.cs"),
+    (Join-Path $projectRoot "src\IslandPartitioner.cs"),
     (Join-Path $projectRoot "src\MassPropertiesPatch.cs"),
     (Join-Path $projectRoot "src\ProceduralFairingPatch.cs"),
+    (Join-Path $projectRoot "src\RoboticsCompat.cs"),
     (Join-Path $projectRoot "src\RuntimeWeldController.cs"),
     (Join-Path $projectRoot "src\RuntimeWeldSettings.cs"),
     (Join-Path $projectRoot "src\StockInertia.cs"),
     (Join-Path $projectRoot "src\TelemetryRecorder.cs"),
     (Join-Path $projectRoot "src\VesselPhysicsStatsPatch.cs"),
-    (Join-Path $projectRoot "src\WeldRegistry.cs")
+    (Join-Path $projectRoot "src\WeldRegistry.cs"),
+    (Join-Path $projectRoot "src\WheelCompat.cs")
 )
 
 & $compiler $compilerArguments

@@ -336,6 +336,46 @@ public class ModCompatLab : MonoBehaviour
 
     private IEnumerator RunSuite()
     {
+        try
+        {
+            IEnumerator inner = RunSuiteBody();
+            while (true)
+            {
+                bool hasNext;
+                object current = null;
+                try
+                {
+                    hasNext = inner.MoveNext();
+                    if (hasNext)
+                    {
+                        current = inner.Current;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Check(false, "Unhandled exception in ModCompatLab: " + ex);
+                    break;
+                }
+
+                if (!hasNext)
+                {
+                    break;
+                }
+
+                yield return current;
+            }
+        }
+        finally
+        {
+            if (running)
+            {
+                FinishAndQuit();
+            }
+        }
+    }
+
+    private IEnumerator RunSuiteBody()
+    {
         yield return new WaitForSecondsRealtime(2f);
         Log("Starting TrueWeld ModCompatLab...");
 
@@ -404,12 +444,13 @@ public class ModCompatLab : MonoBehaviour
         yield return WaitForAutoWeld(baseVessel, 200, "Baseline");
         AssertWeldedInvariant(baseVessel, "Baseline-Initial");
 
-        yield return RunWarpCycle(baseVessel, "Baseline-Warp");
+        // Ensure nested test coroutines cannot abort RunSuite without calling FinishAndQuit().
+        yield return RunSafe(RunWarpCycle(baseVessel, "Baseline-Warp"), "Baseline-Warp");
 
         // 3. ModularFlightIntegrator check
         if (ModCompatFlag("HasModularFlightIntegrator"))
         {
-            yield return RunMfiCheck(baseVessel);
+            yield return RunSafe(RunMfiCheck(baseVessel), "ModularFlightIntegrator");
         }
         else
         {
@@ -419,7 +460,7 @@ public class ModCompatLab : MonoBehaviour
         // 4. KSPCommunityFixes check
         if (ModCompatFlag("HasKspCommunityFixes"))
         {
-            yield return RunKspcfCheck(baseVessel);
+            yield return RunSafe(RunKspcfCheck(baseVessel), "KSPCommunityFixes");
         }
         else
         {
@@ -439,7 +480,7 @@ public class ModCompatLab : MonoBehaviour
         // 6. ReStock check
         if (ModCompatFlag("HasReStock"))
         {
-            yield return RunReStockCheck(baseVessel);
+            yield return RunSafe(RunReStockCheck(baseVessel), "ReStock");
         }
         else
         {
@@ -449,7 +490,7 @@ public class ModCompatLab : MonoBehaviour
         // 7. MechJeb2 Smart A.S.S. attitude hold check
         if (ModCompatFlag("HasMechJeb2"))
         {
-            yield return RunMechJebCheck(baseVessel);
+            yield return RunSafe(RunMechJebCheck(baseVessel), "MechJeb2");
         }
         else
         {
@@ -457,12 +498,12 @@ public class ModCompatLab : MonoBehaviour
         }
 
         // 8. Staging check on baseline vessel
-        yield return RunStagingCheck(baseVessel, "Baseline-Stage");
+        yield return RunSafe(RunStagingCheck(baseVessel, "Baseline-Stage"), "Baseline-Stage");
 
         // 9. Making History EnginePlate2 + autostruts check
         if (ModCompatFlag("HasMakingHistory"))
         {
-            yield return RunMakingHistoryCheck();
+            yield return RunSafe(RunMakingHistoryCheck(), "MakingHistory");
         }
         else
         {
@@ -472,7 +513,7 @@ public class ModCompatLab : MonoBehaviour
         // 10. B9PartSwitch check
         if (ModCompatFlag("HasB9PartSwitch"))
         {
-            yield return RunB9PartSwitchCheck();
+            yield return RunSafe(RunB9PartSwitchCheck(), "B9PartSwitch");
         }
         else
         {
@@ -483,6 +524,36 @@ public class ModCompatLab : MonoBehaviour
         RunOptionalDynamicModChecks();
 
         FinishAndQuit();
+    }
+
+    private IEnumerator RunSafe(IEnumerator routine, string label)
+    {
+        if (routine == null) yield break;
+        while (true)
+        {
+            bool hasNext;
+            object current = null;
+            try
+            {
+                hasNext = routine.MoveNext();
+                if (hasNext)
+                {
+                    current = routine.Current;
+                }
+            }
+            catch (Exception ex)
+            {
+                Check(false, label + " threw: " + ex.GetType().Name + ": " + ex.Message);
+                yield break;
+            }
+
+            if (!hasNext)
+            {
+                yield break;
+            }
+
+            yield return current;
+        }
     }
 
     private void SkipMod(string name)
@@ -1065,6 +1136,9 @@ public class ModCompatLab : MonoBehaviour
             kerbin);
 
         ConfigNode vNode = ProtoVessel.CreateVesselNode(name, VesselType.Ship, orbit, 0, new ConfigNode[0]);
+        vNode.SetValue("sit", "ORBITING", true);
+        vNode.SetValue("landed", "False", true);
+        vNode.SetValue("splashed", "False", true);
         float yCursor = 0f;
         float prevBottomOffset = 0f;
         uint[] uids = new uint[partNames.Count];
@@ -1097,7 +1171,7 @@ public class ModCompatLab : MonoBehaviour
 
             ConfigNode pNode = vNode.AddNode("PART");
             pNode.AddValue("name", ap.name);
-            pNode.AddValue("cid", ap.name.GetHashCode().ToString());
+            pNode.AddValue("cid", unchecked((uint)ap.name.GetHashCode()).ToString(CultureInfo.InvariantCulture));
             pNode.AddValue("uid", uids[i]);
             pNode.AddValue("mid", uids[0]);
             pNode.AddValue("persistentId", nextFlightId++);

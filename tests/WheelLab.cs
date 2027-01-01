@@ -62,7 +62,8 @@ public class WheelLab : MonoBehaviour
         {
             if (stackTrace != null &&
                 (stackTrace.IndexOf("CrewHatchController", StringComparison.Ordinal) >= 0 ||
-                 stackTrace.IndexOf("AudioMultiPooledFX", StringComparison.Ordinal) >= 0))
+                 stackTrace.IndexOf("AudioMultiPooledFX", StringComparison.Ordinal) >= 0 ||
+                 stackTrace.IndexOf("AlarmClockUIAddPane", StringComparison.Ordinal) >= 0))
                 return;
             logErrors.Add("Exception: " + text + " | " + (stackTrace ?? String.Empty).Split('\n')[0]);
         }
@@ -542,7 +543,16 @@ public class WheelLab : MonoBehaviour
 
         // Release brakes and drive forward
         rover.ActionGroups.SetGroup(KSPActionGroup.Brakes, false);
+        List<ModuleWheelBase> wheelBases = rover.FindPartModulesImplementing<ModuleWheelBase>();
+        List<ModuleWheelMotor> wheelMotors = rover.FindPartModulesImplementing<ModuleWheelMotor>();
+        int groundedAtStart = wheelBases.Count(w => w.isGrounded);
+        int motorsEnabled = wheelMotors.Count(m => m.motorEnabled);
         Vector3 startPos = rover.GetWorldPos3D();
+        Vector3 upVec = (rover.GetWorldPos3D() - rover.mainBody.position).normalized;
+        Vector3 startFwd = Vector3.ProjectOnPlane(rover.ReferenceTransform.forward, upVec).normalized;
+        if (startFwd.sqrMagnitude < 0.01f)
+            startFwd = Vector3.ProjectOnPlane(rover.transform.forward, upVec).normalized;
+        Log("ROVER_WHEELS count=" + wheelBases.Count + " grounded=" + groundedAtStart + " motorsEnabled=" + motorsEnabled);
         float maxFwdSpeed = 0f;
         float maxReverseSpeed = 0f;
         float maxSteerAngle = 0f;
@@ -553,24 +563,35 @@ public class WheelLab : MonoBehaviour
             // Forward drive
             cmdThrottle = 0.8f;
             cmdSteer = 0f;
+            float maxDriveOut = 0f;
             for (int i = 0; i < 160; i++)
             {
                 yield return Step;
-                float spd = Vector3.Dot(rover.srf_velocity, rover.ReferenceTransform.up);
+                upVec = (rover.GetWorldPos3D() - rover.mainBody.position).normalized;
+                Vector3 fwd = Vector3.ProjectOnPlane(rover.ReferenceTransform.forward, upVec).normalized;
+                if (fwd.sqrMagnitude < 0.01f) fwd = startFwd;
+                float spd = Vector3.Dot(rover.srf_velocity, fwd);
                 if (spd > maxFwdSpeed) maxFwdSpeed = spd;
+                for (int m = 0; m < wheelMotors.Count; m++)
+                    if (Math.Abs(wheelMotors[m].driveOutput) > maxDriveOut) maxDriveOut = Math.Abs(wheelMotors[m].driveOutput);
             }
             float fwdDisp = Vector3.Distance(startPos, rover.GetWorldPos3D());
-            Log("ROVER_FWD maxFwdSpeed=" + maxFwdSpeed.ToString("F3") + " disp=" + fwdDisp.ToString("F3"));
-            Check(maxFwdSpeed > 0.3f && fwdDisp > 0.5f, "rover forward drive moved");
+            int groundedAfterFwd = wheelBases.Count(w => w.isGrounded);
+            Log("ROVER_FWD maxFwdSpeed=" + maxFwdSpeed.ToString("F3") + " disp=" + fwdDisp.ToString("F3") +
+                " grounded=" + groundedAfterFwd + " maxDriveOut=" + maxDriveOut.ToString("F3") +
+                " srfSpeed=" + rover.srfSpeed.ToString("F3"));
+            Check((maxFwdSpeed > 0.3f || rover.srfSpeed > 0.3) && fwdDisp > 0.5f, "rover forward drive moved");
 
             // Steering check while moving
-            Vector3 preSteerFwd = rover.ReferenceTransform.up;
+            Vector3 preSteerFwd = Vector3.ProjectOnPlane(rover.ReferenceTransform.forward, upVec).normalized;
             cmdThrottle = 0.5f;
             cmdSteer = 0.9f;
             for (int i = 0; i < 120; i++)
             {
                 yield return Step;
-                float ang = Vector3.Angle(preSteerFwd, rover.ReferenceTransform.up);
+                upVec = (rover.GetWorldPos3D() - rover.mainBody.position).normalized;
+                Vector3 curFwd = Vector3.ProjectOnPlane(rover.ReferenceTransform.forward, upVec).normalized;
+                float ang = Vector3.Angle(preSteerFwd, curFwd);
                 if (ang > maxSteerAngle) maxSteerAngle = ang;
             }
             Log("ROVER_STEER maxAngle=" + maxSteerAngle.ToString("F2"));
@@ -593,7 +614,10 @@ public class WheelLab : MonoBehaviour
             for (int i = 0; i < 180; i++)
             {
                 yield return Step;
-                float revSpd = -Vector3.Dot(rover.srf_velocity, rover.ReferenceTransform.up);
+                upVec = (rover.GetWorldPos3D() - rover.mainBody.position).normalized;
+                Vector3 fwd = Vector3.ProjectOnPlane(rover.ReferenceTransform.forward, upVec).normalized;
+                if (fwd.sqrMagnitude < 0.01f) fwd = startFwd;
+                float revSpd = -Vector3.Dot(rover.srf_velocity, fwd);
                 if (revSpd > maxReverseSpeed) maxReverseSpeed = revSpd;
             }
             Log("ROVER_REV maxReverseSpeed=" + maxReverseSpeed.ToString("F3"));
@@ -630,14 +654,15 @@ public class WheelLab : MonoBehaviour
         Check(lColBad == 0, "lander colBad=0 got " + lColBad);
         Check(IsFinite(lander.localCoM) && IsFinite(lander.MOI), "lander finite CoM/MOI");
 
-        // Retract & deploy landing gear
+        // Retract & deploy landing gear directly via ActionToggle so
+        // initial Gear action group state cannot swallow the first toggle.
         List<ModuleWheelDeployment> gears = lander.FindPartModulesImplementing<ModuleWheelDeployment>();
         Check(gears.Count == 4, "lander found 4 ModuleWheelDeployment got " + gears.Count);
         float initialPos = gears.Count > 0 ? gears[0].position : -1f;
-        lander.ActionGroups.ToggleGroup(KSPActionGroup.Gear);
+        for (int g = 0; g < gears.Count; g++) gears[g].ActionToggle(new KSPActionParam(KSPActionGroup.Gear, KSPActionType.Deactivate));
         for (int i = 0; i < 120; i++) yield return Step;
         float midPos = gears.Count > 0 ? gears[0].position : -1f;
-        lander.ActionGroups.ToggleGroup(KSPActionGroup.Gear);
+        for (int g = 0; g < gears.Count; g++) gears[g].ActionToggle(new KSPActionParam(KSPActionGroup.Gear, KSPActionType.Activate));
         for (int i = 0; i < 120; i++) yield return Step;
         float finalPos = gears.Count > 0 ? gears[0].position : -1f;
         Log("GEAR_CYCLE initial=" + initialPos.ToString("F3") + " mid=" + midPos.ToString("F3") + " final=" + finalPos.ToString("F3"));

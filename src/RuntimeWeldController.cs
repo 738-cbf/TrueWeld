@@ -2195,8 +2195,12 @@ namespace RuntimeWeldPrototype
 
         internal static int CountPhysicsJoints(Vessel vessel)
         {
-            // A converged weld is one transform tree. Traverse it only once.
-            if (WeldRegistry.IsWelded(vessel) && CountTransformParentMismatches(vessel) == 0)
+            // A converged single-island weld is one transform tree. Traverse it
+            // only once; multi-island vessels keep physical island roots detached
+            // under vesselTransform so always walk vessel.parts with deduplication.
+            WeldedVesselState state = WeldRegistry.Get(vessel);
+            if (state != null && !state.Invalidated && state.IsSingleIsland &&
+                CountTransformParentMismatches(vessel, state.Partition) == 0)
             {
                 return vessel.rootPart.GetComponentsInChildren<Joint>(true).Length;
             }
@@ -2227,6 +2231,7 @@ namespace RuntimeWeldPrototype
         internal static int CountTransformParentMismatches(Vessel vessel, IslandPartition partition)
         {
             int mismatches = 0;
+            Transform vesselTransform = vessel != null ? vessel.vesselTransform : null;
             for (int i = 0; i < vessel.parts.Count; i++)
             {
                 Part part = vessel.parts[i];
@@ -2235,27 +2240,31 @@ namespace RuntimeWeldPrototype
                     continue;
                 }
 
-                if (part.parent == null || part.partTransform.parent == null)
+                if (part.parent == null)
                 {
                     mismatches++;
                     continue;
                 }
 
                 bool isIslandRoot = partition != null && partition.IsIslandRoot(part);
+                Transform tfParent = part.partTransform.parent;
                 if (!isIslandRoot)
                 {
-                    if (part.partTransform.parent != part.parent.partTransform)
+                    if (tfParent == null || tfParent != part.parent.partTransform)
                     {
                         mismatches++;
                     }
                 }
                 else
                 {
-                    // Physical island roots (e.g. wheels or servo moving-side
-                    // children) may live directly under parent.partTransform or
-                    // a child transform such as movingPartObject.
-                    if (part.partTransform.parent != part.parent.partTransform &&
-                        !part.partTransform.parent.IsChildOf(part.parent.partTransform))
+                    // Physical island roots own an independent Rigidbody. In KSP
+                    // and PhysX they live directly under vessel.vesselTransform
+                    // (or scene root/null), not necessarily under a demoted
+                    // logical parent's partTransform.
+                    if (tfParent != null &&
+                        tfParent != vesselTransform &&
+                        tfParent != part.parent.partTransform &&
+                        !tfParent.IsChildOf(part.parent.partTransform))
                     {
                         mismatches++;
                     }

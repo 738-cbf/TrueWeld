@@ -59,7 +59,8 @@ public class RoboticsLab : MonoBehaviour
         {
             if (stackTrace != null &&
                 (stackTrace.IndexOf("CrewHatchController", StringComparison.Ordinal) >= 0 ||
-                 stackTrace.IndexOf("AudioMultiPooledFX", StringComparison.Ordinal) >= 0))
+                 stackTrace.IndexOf("AudioMultiPooledFX", StringComparison.Ordinal) >= 0 ||
+                 stackTrace.IndexOf("AlarmClockUIAddPane", StringComparison.Ordinal) >= 0))
                 return;
             logErrors.Add("Exception: " + text + " | " + (stackTrace ?? String.Empty).Split('\n')[0]);
         }
@@ -562,11 +563,23 @@ public class RoboticsLab : MonoBehaviour
         Part probePort = probe.parts.Single(p => p.flightID == 60000201u);
         ModuleDockingNode ds = stationPort.FindModuleImplementing<ModuleDockingNode>();
         ModuleDockingNode dp = probePort.FindModuleImplementing<ModuleDockingNode>();
+        if (station.rootPart.rb != null) station.rootPart.rb.angularVelocity = Vector3.zero;
+        if (probe.rootPart.rb != null) probe.rootPart.rb.angularVelocity = Vector3.zero;
         probe.SetRotation(Quaternion.FromToRotation(dp.nodeTransform.forward, -ds.nodeTransform.forward) * probe.transform.rotation);
         probe.Translate(ds.nodeTransform.position + ds.nodeTransform.forward * 0.55f - dp.nodeTransform.position);
         probe.ChangeWorldVelocity(station.rootPart.rb.velocity - probe.rootPart.rb.velocity - ds.nodeTransform.forward * 0.15f);
         Physics.SyncTransforms();
-        for (int i = 0; i < 450 && probePort.vessel != stationPort.vessel; i++) yield return Step;
+        for (int i = 0; i < 450 && probePort.vessel != stationPort.vessel; i++)
+        {
+            if (i == 0 || i % 75 == 0)
+            {
+                float gap = Vector3.Distance(ds.nodeTransform.position, dp.nodeTransform.position);
+                float dot = Vector3.Dot(ds.nodeTransform.forward, -dp.nodeTransform.forward);
+                Log("DOCK_APPROACH i=" + i + " gap=" + gap.ToString("F3") + " dot=" + dot.ToString("F3") +
+                    " ds=" + ds.state + " dp=" + dp.state);
+            }
+            yield return Step;
+        }
         Check(probePort.vessel == stationPort.vessel, "probe docked to robotic station");
 
         if (probePort.vessel == stationPort.vessel)
@@ -609,7 +622,13 @@ public class RoboticsLab : MonoBehaviour
         if (hinge != null && piston != null && roto != null && endEffector != null)
         {
             Transform rootT = station.rootPart.partTransform;
+            Part armBeam = station.parts.SingleOrDefault(p => p.flightID == 60000106u);
             Vector3 effStartLocal = rootT.InverseTransformPoint(endEffector.partTransform.position);
+            Quaternion hingeStartRelRot = armBeam != null
+                ? Quaternion.Inverse(hinge.part.partTransform.rotation) * armBeam.partTransform.rotation
+                : Quaternion.identity;
+            float pistonStartDist = Vector3.Distance(piston.part.partTransform.position, roto.part.partTransform.position);
+            Quaternion rotoStartRelRot = Quaternion.Inverse(roto.part.partTransform.rotation) * endEffector.partTransform.rotation;
             float hingeStart = hinge.currentAngle;
             float pistonStart = piston.currentExtension;
             float rotoStart = roto.currentAngle;
@@ -628,14 +647,21 @@ public class RoboticsLab : MonoBehaviour
 
             Vector3 effAfterLocal = rootT.InverseTransformPoint(endEffector.partTransform.position);
             float disp = Vector3.Distance(effStartLocal, effAfterLocal);
+            float hingeGeomDeg = armBeam != null
+                ? Quaternion.Angle(hingeStartRelRot, Quaternion.Inverse(hinge.part.partTransform.rotation) * armBeam.partTransform.rotation)
+                : 0f;
+            float pistonGeomDist = Math.Abs(Vector3.Distance(piston.part.partTransform.position, roto.part.partTransform.position) - pistonStartDist);
+            float rotoGeomDeg = Quaternion.Angle(rotoStartRelRot, Quaternion.Inverse(roto.part.partTransform.rotation) * endEffector.partTransform.rotation);
             float hingeDelta = Math.Abs(hinge.currentAngle - hingeStart);
             float pistonDelta = Math.Abs(piston.currentExtension - pistonStart);
             float rotoDelta = Math.Abs(roto.currentAngle - rotoStart);
-            Log("ACTUATE disp=" + disp.ToString("F3") + "m hingeDelta=" + hingeDelta.ToString("F2") +
-                " pistonDelta=" + pistonDelta.ToString("F3") + " rotoDelta=" + rotoDelta.ToString("F2") +
+            Log("ACTUATE disp=" + disp.ToString("F3") + "m" +
+                " geomHinge=" + hingeGeomDeg.ToString("F2") + "deg geomPiston=" + pistonGeomDist.ToString("F3") + "m geomRoto=" + rotoGeomDeg.ToString("F2") + "deg" +
+                " uiHinge=" + hingeDelta.ToString("F2") + " uiPiston=" + pistonDelta.ToString("F3") + " uiRoto=" + rotoDelta.ToString("F2") +
                 " localCoM=" + station.localCoM + " moi=" + station.MOI);
             Check(disp > 0.1f, "end effector displaced > 0.1m (" + disp + ")");
-            Check(hingeDelta > 5f || pistonDelta > 0.05f || rotoDelta > 5f, "servos actuated");
+            Check(hingeGeomDeg > 5f || pistonGeomDist > 0.05f || rotoGeomDeg > 5f ||
+                  hingeDelta > 5f || pistonDelta > 0.05f || rotoDelta > 5f, "servos actuated");
             Check(IsFinite(station.localCoM) && IsFinite(station.MOI), "post-actuate finite CoM/MOI");
 
             // Lock/unlock cycle

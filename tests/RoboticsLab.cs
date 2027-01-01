@@ -340,14 +340,20 @@ public class RoboticsLab : MonoBehaviour
         Directory.CreateDirectory(Path.Combine(saveDir, "Ships/SPH"));
 
         ConfigNode game = new ConfigNode("GAME");
-        game.AddValue("version", Versioning.version_major + "." + Versioning.version_minor + "." + Versioning.Revision);
+        string ver = Versioning.version_major + "." + Versioning.version_minor + "." + Versioning.Revision;
+        game.AddValue("version", ver);
+        game.AddValue("versionCreated", ver);
         game.AddValue("Title", "TrueWeldRoboticsLab");
         game.AddValue("Description", "Disposable automated robotics test save");
         game.AddValue("Mode", "SANDBOX");
         game.AddValue("Status", 1);
+        game.AddValue("Seed", 12345);
+        game.AddValue("ROCSeed", 12345);
         game.AddValue("scene", (int)GameScenes.FLIGHT);
         game.AddValue("editor", "None");
         game.AddValue("flag", "Squad/Flags/default");
+        game.AddValue("defaultVABLaunchSite", "LaunchPad");
+        game.AddValue("defaultSPHLaunchSite", "Runway");
         game.AddValue("launchID", 2);
 
         ConfigNode paramsNode = game.AddNode("PARAMETERS");
@@ -358,7 +364,7 @@ public class RoboticsLab : MonoBehaviour
         flightParams.AddValue("CanRestart", "True");
 
         ConfigNode flightState = game.AddNode("FLIGHTSTATE");
-        flightState.AddValue("version", Versioning.version_major + "." + Versioning.version_minor + "." + Versioning.Revision);
+        flightState.AddValue("version", ver);
         flightState.AddValue("UT", 100);
         flightState.AddValue("activeVessel", 0);
 
@@ -366,6 +372,9 @@ public class RoboticsLab : MonoBehaviour
         double probeMna = 25.0 / OrbitSma;
         flightState.AddNode(CreateVesselNode("RoboticsLab Station", "Station", 0.0, BuildRoboticStationParts(60000100u)));
         flightState.AddNode(CreateVesselNode("RoboticsLab Probe", "Probe", probeMna, BuildProbeParts(60000200u)));
+
+        game.AddNode("ROSTER");
+        game.AddNode("MESSAGESYSTEM");
 
         string savePath = Path.Combine(saveDir, "persistent.sfs");
         ConfigNode fileRoot = new ConfigNode();
@@ -375,6 +384,10 @@ public class RoboticsLab : MonoBehaviour
         HighLogic.SaveFolder = Folder;
         Game loaded = GamePersistence.LoadGame("persistent", Folder, true, false);
         if (loaded == null) throw new Exception("Failed to load generated RoboticsLab save");
+        if (loaded.Parameters == null)
+            loaded.Parameters = GameParameters.GetDefaultParameters(Game.Modes.SANDBOX, GameParameters.Preset.Normal);
+        if (loaded.CrewRoster == null)
+            loaded.CrewRoster = new KerbalRoster(Game.Modes.SANDBOX);
         loaded.startScene = GameScenes.FLIGHT;
         HighLogic.CurrentGame = loaded;
         loaded.Start();
@@ -404,6 +417,26 @@ public class RoboticsLab : MonoBehaviour
         Check(steps < maxSteps, label + " auto-weld timed out (expected " + expectedBodies + " bodies)");
     }
 
+    private IEnumerator RunSafe(IEnumerator routine, string label)
+    {
+        while (true)
+        {
+            object current;
+            try
+            {
+                if (!routine.MoveNext()) yield break;
+                current = routine.Current;
+            }
+            catch (Exception ex)
+            {
+                Check(false, label + " threw " + ex.GetType().Name + ": " + ex.Message);
+                Log("EXCEPTION in " + label + ": " + ex);
+                yield break;
+            }
+            yield return current;
+        }
+    }
+
     private IEnumerator Start()
     {
         if (!Environment.GetCommandLineArgs().Contains("-trueweld-robotics-lab"))
@@ -416,142 +449,7 @@ public class RoboticsLab : MonoBehaviour
 
         try
         {
-            if (!ExpansionsLoader.IsExpansionInstalled("Serenity"))
-            {
-                Check(false, "Breaking Ground (Serenity) DLC is not installed!");
-                yield break;
-            }
-
-            SetEnabledSetting(true);
-            yield return LoadGeneratedSave();
-
-            Vessel station = FlightGlobals.VesselsLoaded.Single(x => x.vesselName == "RoboticsLab Station");
-            Vessel probe = FlightGlobals.VesselsLoaded.Single(x => x.vesselName == "RoboticsLab Probe");
-
-            // === SCENARIO A: Robotic station multi-island weld + KAL-1000 ===
-            executedScenarios++;
-            Log("=== SCENARIO A: robotic_station_weld ===");
-            yield return WaitForAutoWeld(station, 180, 6, "station");
-            yield return WaitForAutoWeld(probe, 180, 1, "probe");
-
-            int sBodies = CountBodies(station);
-            int sServoRbs = CountServoRbs(station);
-            int sColBad = CountColliderMismatches(station);
-            int sTfBad = CountTransformMismatches(station);
-            Part kalPart = station.parts.FirstOrDefault(p => p.partInfo != null && p.partInfo.name == "controller1000");
-            Log("STATION_STATE parts=" + station.parts.Count + " bodies=" + sBodies + " servoRbs=" + sServoRbs +
-                " colBad=" + sColBad + " tfBad=" + sTfBad + " kalRb=" + (kalPart != null ? (kalPart.rb != null).ToString() : "missing") +
-                " localCoM=" + station.localCoM + " moi=" + station.MOI);
-            Check(IsWelded(station), "station welded");
-            Check(sBodies == 6 && sBodies < station.parts.Count, "station bodies=6 got " + sBodies);
-            Check(sServoRbs == 3, "station servoRbs=3 got " + sServoRbs);
-            Check(kalPart != null && kalPart.rb == null, "KAL-1000 welded into hull island");
-            Check(sColBad == 0, "station colBad=0 got " + sColBad);
-            Check(sTfBad == 0, "station tfBad=0 got " + sTfBad);
-            Check(CountUncachedBodies(station) == 0, "station uncachedBodies=0");
-            Check(IsFinite(station.localCoM) && IsFinite(station.MOI), "station finite CoM/MOI");
-
-            // Verify mass (base bodies + servoRbs ~= logical mass + servo masses)
-            double logicalMass = station.parts.Sum(p => (double)(p.mass + p.resourceMass));
-            Check(Math.Abs(station.totalMass - logicalMass) < logicalMass * 0.15 + 0.05, "station totalMass reasonable: " + station.totalMass + " vs " + logicalMass);
-
-            // === SCENARIO B: Dock welded probe onto robotic station (Issue #1 upgraded!) ===
-            executedScenarios++;
-            Log("=== SCENARIO B: dock_probe_to_robotic_station ===");
-            Part stationPort = station.parts.Single(p => p.flightID == 60000101u);
-            Part probePort = probe.parts.Single(p => p.flightID == 60000201u);
-            ModuleDockingNode ds = stationPort.FindModuleImplementing<ModuleDockingNode>();
-            ModuleDockingNode dp = probePort.FindModuleImplementing<ModuleDockingNode>();
-            probe.SetRotation(Quaternion.FromToRotation(dp.nodeTransform.forward, -ds.nodeTransform.forward) * probe.transform.rotation);
-            probe.Translate(ds.nodeTransform.position + ds.nodeTransform.forward * 0.55f - dp.nodeTransform.position);
-            probe.ChangeWorldVelocity(station.rootPart.rb.velocity - probe.rootPart.rb.velocity - ds.nodeTransform.forward * 0.15f);
-            Physics.SyncTransforms();
-            for (int i = 0; i < 450 && probePort.vessel != stationPort.vessel; i++) yield return Step;
-            Check(probePort.vessel == stationPort.vessel, "probe docked to robotic station");
-
-            if (probePort.vessel == stationPort.vessel)
-            {
-                Vessel merged = stationPort.vessel;
-                yield return WaitForAutoWeld(merged, 180, 6, "merged_robotic_station");
-                Log("MERGED_STATE parts=" + merged.parts.Count + " welded=" + IsWelded(merged) +
-                    " bodies=" + CountBodies(merged) + " servoRbs=" + CountServoRbs(merged) +
-                    " colBad=" + CountColliderMismatches(merged));
-                Check(IsWelded(merged), "merged robotic station stayed welded (no stock fallback!)");
-                Check(CountBodies(merged) == 6, "merged bodies=6 (probe welded into hull island!) got " + CountBodies(merged));
-                Check(CountColliderMismatches(merged) == 0, "merged colBad=0");
-
-                // Undock and verify both halves re-weld cleanly
-                ds.Undock();
-                for (int i = 0; i < 15; i++) yield return Step;
-                Check(probePort.vessel != stationPort.vessel, "probe undocked from robotic station");
-                if (probePort.vessel != stationPort.vessel)
-                {
-                    station = stationPort.vessel;
-                    probe = probePort.vessel;
-                    probe.Translate(ds.nodeTransform.position + ds.nodeTransform.forward * 5f - dp.nodeTransform.position);
-                    probe.ChangeWorldVelocity(station.rootPart.rb.velocity - probe.rootPart.rb.velocity);
-                    yield return WaitForAutoWeld(station, 180, 6, "post_undock_station");
-                    yield return WaitForAutoWeld(probe, 180, 1, "post_undock_probe");
-                    Check(IsWelded(station) && CountBodies(station) == 6, "post-undock station 6 bodies");
-                    Check(IsWelded(probe) && CountBodies(probe) == 1, "post-undock probe 1 body");
-                }
-            }
-
-            // === SCENARIO C: Actuate hinge / piston / servo + lock/unlock cycles ===
-            executedScenarios++;
-            Log("=== SCENARIO C: servo_actuation_and_lock ===");
-            ModuleRoboticServoHinge hinge = station.FindPartModulesImplementing<ModuleRoboticServoHinge>().FirstOrDefault();
-            ModuleRoboticServoPiston piston = station.FindPartModulesImplementing<ModuleRoboticServoPiston>().FirstOrDefault();
-            ModuleRoboticRotationServo roto = station.FindPartModulesImplementing<ModuleRoboticRotationServo>().FirstOrDefault();
-            Part endEffector = station.parts.SingleOrDefault(p => p.flightID == 60000110u);
-            Check(hinge != null && piston != null && roto != null && endEffector != null, "found all 3 servos + end effector");
-
-            if (hinge != null && piston != null && roto != null && endEffector != null)
-            {
-                Transform rootT = station.rootPart.partTransform;
-                Vector3 effStartLocal = rootT.InverseTransformPoint(endEffector.partTransform.position);
-                float hingeStart = hinge.currentAngle;
-                float pistonStart = piston.currentExtension;
-                float rotoStart = roto.currentAngle;
-
-                hinge.DisengageServoLock();
-                piston.DisengageServoLock();
-                roto.DisengageServoLock();
-                hinge.servoMotorIsEngaged = true;
-                piston.servoMotorIsEngaged = true;
-                roto.servoMotorIsEngaged = true;
-
-                hinge.targetAngle = 45f;
-                piston.targetExtension = 0.8f;
-                roto.targetAngle = 60f;
-                for (int i = 0; i < 200; i++) yield return Step;
-
-                Vector3 effAfterLocal = rootT.InverseTransformPoint(endEffector.partTransform.position);
-                float disp = Vector3.Distance(effStartLocal, effAfterLocal);
-                float hingeDelta = Math.Abs(hinge.currentAngle - hingeStart);
-                float pistonDelta = Math.Abs(piston.currentExtension - pistonStart);
-                float rotoDelta = Math.Abs(roto.currentAngle - rotoStart);
-                Log("ACTUATE disp=" + disp.ToString("F3") + "m hingeDelta=" + hingeDelta.ToString("F2") +
-                    " pistonDelta=" + pistonDelta.ToString("F3") + " rotoDelta=" + rotoDelta.ToString("F2") +
-                    " localCoM=" + station.localCoM + " moi=" + station.MOI);
-                Check(disp > 0.1f, "end effector displaced > 0.1m (" + disp + ")");
-                Check(hingeDelta > 5f || pistonDelta > 0.05f || rotoDelta > 5f, "servos actuated");
-                Check(IsFinite(station.localCoM) && IsFinite(station.MOI), "post-actuate finite CoM/MOI");
-
-                // Lock/unlock cycle
-                hinge.EngageServoLock();
-                piston.EngageServoLock();
-                roto.EngageServoLock();
-                for (int i = 0; i < 40; i++) yield return Step;
-                hinge.DisengageServoLock();
-                piston.DisengageServoLock();
-                roto.DisengageServoLock();
-                for (int i = 0; i < 40; i++) yield return Step;
-
-                Check(IsWelded(station) && CountBodies(station) == 6 && CountServoRbs(station) == 3, "post-lock-cycle invariant");
-                Check(CountColliderMismatches(station) == 0, "post-lock-cycle colBad=0");
-                Check(IsFinite(station.localCoM) && IsFinite(station.MOI), "post-lock-cycle finite CoM/MOI");
-            }
+            yield return RunSafe(RunBody(), "RunBody");
         }
         finally
         {
@@ -565,6 +463,146 @@ public class RoboticsLab : MonoBehaviour
             Check(executedScenarios == 3, "executedScenarios=" + executedScenarios);
             Log("DONE failures=" + failures + " executedScenarios=" + executedScenarios);
             if (running) Application.Quit();
+        }
+    }
+
+    private IEnumerator RunBody()
+    {
+        if (!ExpansionsLoader.IsExpansionInstalled("Serenity"))
+        {
+            Check(false, "Breaking Ground (Serenity) DLC is not installed!");
+            yield break;
+        }
+
+        SetEnabledSetting(true);
+        yield return LoadGeneratedSave();
+
+        Vessel station = FlightGlobals.VesselsLoaded.Single(x => x.vesselName == "RoboticsLab Station");
+        Vessel probe = FlightGlobals.VesselsLoaded.Single(x => x.vesselName == "RoboticsLab Probe");
+
+        // === SCENARIO A: Robotic station multi-island weld + KAL-1000 ===
+        executedScenarios++;
+        Log("=== SCENARIO A: robotic_station_weld ===");
+        yield return WaitForAutoWeld(station, 180, 6, "station");
+        yield return WaitForAutoWeld(probe, 180, 1, "probe");
+
+        int sBodies = CountBodies(station);
+        int sServoRbs = CountServoRbs(station);
+        int sColBad = CountColliderMismatches(station);
+        int sTfBad = CountTransformMismatches(station);
+        Part kalPart = station.parts.FirstOrDefault(p => p.partInfo != null && p.partInfo.name == "controller1000");
+        Log("STATION_STATE parts=" + station.parts.Count + " bodies=" + sBodies + " servoRbs=" + sServoRbs +
+            " colBad=" + sColBad + " tfBad=" + sTfBad + " kalRb=" + (kalPart != null ? (kalPart.rb != null).ToString() : "missing") +
+            " localCoM=" + station.localCoM + " moi=" + station.MOI);
+        Check(IsWelded(station), "station welded");
+        Check(sBodies == 6 && sBodies < station.parts.Count, "station bodies=6 got " + sBodies);
+        Check(sServoRbs == 3, "station servoRbs=3 got " + sServoRbs);
+        Check(kalPart != null && kalPart.rb == null, "KAL-1000 welded into hull island");
+        Check(sColBad == 0, "station colBad=0 got " + sColBad);
+        Check(sTfBad == 0, "station tfBad=0 got " + sTfBad);
+        Check(CountUncachedBodies(station) == 0, "station uncachedBodies=0");
+        Check(IsFinite(station.localCoM) && IsFinite(station.MOI), "station finite CoM/MOI");
+
+        // Verify mass (base bodies + servoRbs ~= logical mass + servo masses)
+        double logicalMass = station.parts.Sum(p => (double)(p.mass + p.resourceMass));
+        Check(Math.Abs(station.totalMass - logicalMass) < logicalMass * 0.15 + 0.05, "station totalMass reasonable: " + station.totalMass + " vs " + logicalMass);
+
+        // === SCENARIO B: Dock welded probe onto robotic station (Issue #1 upgraded!) ===
+        executedScenarios++;
+        Log("=== SCENARIO B: dock_probe_to_robotic_station ===");
+        Part stationPort = station.parts.Single(p => p.flightID == 60000101u);
+        Part probePort = probe.parts.Single(p => p.flightID == 60000201u);
+        ModuleDockingNode ds = stationPort.FindModuleImplementing<ModuleDockingNode>();
+        ModuleDockingNode dp = probePort.FindModuleImplementing<ModuleDockingNode>();
+        probe.SetRotation(Quaternion.FromToRotation(dp.nodeTransform.forward, -ds.nodeTransform.forward) * probe.transform.rotation);
+        probe.Translate(ds.nodeTransform.position + ds.nodeTransform.forward * 0.55f - dp.nodeTransform.position);
+        probe.ChangeWorldVelocity(station.rootPart.rb.velocity - probe.rootPart.rb.velocity - ds.nodeTransform.forward * 0.15f);
+        Physics.SyncTransforms();
+        for (int i = 0; i < 450 && probePort.vessel != stationPort.vessel; i++) yield return Step;
+        Check(probePort.vessel == stationPort.vessel, "probe docked to robotic station");
+
+        if (probePort.vessel == stationPort.vessel)
+        {
+            Vessel merged = stationPort.vessel;
+            yield return WaitForAutoWeld(merged, 180, 6, "merged_robotic_station");
+            Log("MERGED_STATE parts=" + merged.parts.Count + " welded=" + IsWelded(merged) +
+                " bodies=" + CountBodies(merged) + " servoRbs=" + CountServoRbs(merged) +
+                " colBad=" + CountColliderMismatches(merged));
+            Check(IsWelded(merged), "merged robotic station stayed welded (no stock fallback!)");
+            Check(CountBodies(merged) == 6, "merged bodies=6 (probe welded into hull island!) got " + CountBodies(merged));
+            Check(CountColliderMismatches(merged) == 0, "merged colBad=0");
+
+            // Undock and verify both halves re-weld cleanly
+            ds.Undock();
+            for (int i = 0; i < 15; i++) yield return Step;
+            Check(probePort.vessel != stationPort.vessel, "probe undocked from robotic station");
+            if (probePort.vessel != stationPort.vessel)
+            {
+                station = stationPort.vessel;
+                probe = probePort.vessel;
+                probe.Translate(ds.nodeTransform.position + ds.nodeTransform.forward * 5f - dp.nodeTransform.position);
+                probe.ChangeWorldVelocity(station.rootPart.rb.velocity - probe.rootPart.rb.velocity);
+                yield return WaitForAutoWeld(station, 180, 6, "post_undock_station");
+                yield return WaitForAutoWeld(probe, 180, 1, "post_undock_probe");
+                Check(IsWelded(station) && CountBodies(station) == 6, "post-undock station 6 bodies");
+                Check(IsWelded(probe) && CountBodies(probe) == 1, "post-undock probe 1 body");
+            }
+        }
+
+        // === SCENARIO C: Actuate hinge / piston / servo + lock/unlock cycles ===
+        executedScenarios++;
+        Log("=== SCENARIO C: servo_actuation_and_lock ===");
+        ModuleRoboticServoHinge hinge = station.FindPartModulesImplementing<ModuleRoboticServoHinge>().FirstOrDefault();
+        ModuleRoboticServoPiston piston = station.FindPartModulesImplementing<ModuleRoboticServoPiston>().FirstOrDefault();
+        ModuleRoboticRotationServo roto = station.FindPartModulesImplementing<ModuleRoboticRotationServo>().FirstOrDefault();
+        Part endEffector = station.parts.SingleOrDefault(p => p.flightID == 60000110u);
+        Check(hinge != null && piston != null && roto != null && endEffector != null, "found all 3 servos + end effector");
+
+        if (hinge != null && piston != null && roto != null && endEffector != null)
+        {
+            Transform rootT = station.rootPart.partTransform;
+            Vector3 effStartLocal = rootT.InverseTransformPoint(endEffector.partTransform.position);
+            float hingeStart = hinge.currentAngle;
+            float pistonStart = piston.currentExtension;
+            float rotoStart = roto.currentAngle;
+
+            hinge.DisengageServoLock();
+            piston.DisengageServoLock();
+            roto.DisengageServoLock();
+            hinge.servoMotorIsEngaged = true;
+            piston.servoMotorIsEngaged = true;
+            roto.servoMotorIsEngaged = true;
+
+            hinge.targetAngle = 45f;
+            piston.targetExtension = 0.8f;
+            roto.targetAngle = 60f;
+            for (int i = 0; i < 200; i++) yield return Step;
+
+            Vector3 effAfterLocal = rootT.InverseTransformPoint(endEffector.partTransform.position);
+            float disp = Vector3.Distance(effStartLocal, effAfterLocal);
+            float hingeDelta = Math.Abs(hinge.currentAngle - hingeStart);
+            float pistonDelta = Math.Abs(piston.currentExtension - pistonStart);
+            float rotoDelta = Math.Abs(roto.currentAngle - rotoStart);
+            Log("ACTUATE disp=" + disp.ToString("F3") + "m hingeDelta=" + hingeDelta.ToString("F2") +
+                " pistonDelta=" + pistonDelta.ToString("F3") + " rotoDelta=" + rotoDelta.ToString("F2") +
+                " localCoM=" + station.localCoM + " moi=" + station.MOI);
+            Check(disp > 0.1f, "end effector displaced > 0.1m (" + disp + ")");
+            Check(hingeDelta > 5f || pistonDelta > 0.05f || rotoDelta > 5f, "servos actuated");
+            Check(IsFinite(station.localCoM) && IsFinite(station.MOI), "post-actuate finite CoM/MOI");
+
+            // Lock/unlock cycle
+            hinge.EngageServoLock();
+            piston.EngageServoLock();
+            roto.EngageServoLock();
+            for (int i = 0; i < 40; i++) yield return Step;
+            hinge.DisengageServoLock();
+            piston.DisengageServoLock();
+            roto.DisengageServoLock();
+            for (int i = 0; i < 40; i++) yield return Step;
+
+            Check(IsWelded(station) && CountBodies(station) == 6 && CountServoRbs(station) == 3, "post-lock-cycle invariant");
+            Check(CountColliderMismatches(station) == 0, "post-lock-cycle colBad=0");
+            Check(IsFinite(station.localCoM) && IsFinite(station.MOI), "post-lock-cycle finite CoM/MOI");
         }
     }
 }

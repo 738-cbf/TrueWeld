@@ -339,14 +339,20 @@ public class WheelLab : MonoBehaviour
         Directory.CreateDirectory(Path.Combine(saveDir, "Ships/SPH"));
 
         ConfigNode game = new ConfigNode("GAME");
-        game.AddValue("version", Versioning.version_major + "." + Versioning.version_minor + "." + Versioning.Revision);
+        string ver = Versioning.version_major + "." + Versioning.version_minor + "." + Versioning.Revision;
+        game.AddValue("version", ver);
+        game.AddValue("versionCreated", ver);
         game.AddValue("Title", "TrueWeldWheelLab");
         game.AddValue("Description", "Disposable automated wheel test save");
         game.AddValue("Mode", "SANDBOX");
         game.AddValue("Status", 1);
+        game.AddValue("Seed", 12345);
+        game.AddValue("ROCSeed", 12345);
         game.AddValue("scene", (int)GameScenes.FLIGHT);
         game.AddValue("editor", "None");
         game.AddValue("flag", "Squad/Flags/default");
+        game.AddValue("defaultVABLaunchSite", "LaunchPad");
+        game.AddValue("defaultSPHLaunchSite", "Runway");
         game.AddValue("launchID", 2);
 
         ConfigNode paramsNode = game.AddNode("PARAMETERS");
@@ -359,13 +365,16 @@ public class WheelLab : MonoBehaviour
         flightParams.AddValue("CanLeaveToTrackingStation", "True");
 
         ConfigNode flightState = game.AddNode("FLIGHTSTATE");
-        flightState.AddValue("version", Versioning.version_major + "." + Versioning.version_minor + "." + Versioning.Revision);
+        flightState.AddValue("version", ver);
         flightState.AddValue("UT", 100);
         flightState.AddValue("activeVessel", 0);
 
         // Place rover at Runway center, lander 25m offset east along Runway
         flightState.AddNode(CreateVesselNode("WheelLab Rover", "Rover", RunwayLat, RunwayLon, RunwayAlt, Quaternion.Euler(0f, 90f, 0f), BuildRoverParts(50000100u)));
         flightState.AddNode(CreateVesselNode("WheelLab GearLander", "Lander", RunwayLat, RunwayLon + 0.00045, RunwayAlt, Quaternion.identity, BuildGearLanderParts(50000200u)));
+
+        game.AddNode("ROSTER");
+        game.AddNode("MESSAGESYSTEM");
 
         string savePath = Path.Combine(saveDir, "persistent.sfs");
         ConfigNode fileRoot = new ConfigNode();
@@ -375,6 +384,10 @@ public class WheelLab : MonoBehaviour
         HighLogic.SaveFolder = Folder;
         Game loaded = GamePersistence.LoadGame("persistent", Folder, true, false);
         if (loaded == null) throw new Exception("Failed to load generated WheelLab save");
+        if (loaded.Parameters == null)
+            loaded.Parameters = GameParameters.GetDefaultParameters(Game.Modes.SANDBOX, GameParameters.Preset.Normal);
+        if (loaded.CrewRoster == null)
+            loaded.CrewRoster = new KerbalRoster(Game.Modes.SANDBOX);
         loaded.startScene = GameScenes.FLIGHT;
         HighLogic.CurrentGame = loaded;
         loaded.Start();
@@ -399,6 +412,26 @@ public class WheelLab : MonoBehaviour
         Check(steps < maxSteps, label + " auto-weld timed out (expected " + expectedBodies + " bodies)");
     }
 
+    private IEnumerator RunSafe(IEnumerator routine, string label)
+    {
+        while (true)
+        {
+            object current;
+            try
+            {
+                if (!routine.MoveNext()) yield break;
+                current = routine.Current;
+            }
+            catch (Exception ex)
+            {
+                Check(false, label + " threw " + ex.GetType().Name + ": " + ex.Message);
+                Log("EXCEPTION in " + label + ": " + ex);
+                yield break;
+            }
+            yield return current;
+        }
+    }
+
     private IEnumerator Start()
     {
         if (!Environment.GetCommandLineArgs().Contains("-trueweld-wheel-lab"))
@@ -411,139 +444,7 @@ public class WheelLab : MonoBehaviour
 
         try
         {
-            SetEnabledSetting(true);
-            yield return LoadGeneratedSave();
-
-            // === SCENARIO 1: Stock Rover (4x roverWheel1) ===
-            executedScenarios++;
-            Log("=== SCENARIO 1: stock_rover ===");
-            Vessel rover = FlightGlobals.VesselsLoaded.Single(x => x.vesselName == "WheelLab Rover");
-            FlightGlobals.SetActiveVessel(rover);
-            for (int i = 0; i < 40; i++) yield return Step;
-
-            yield return WaitForAutoWeld(rover, 180, 5, "rover");
-            int rParts = rover.parts.Count;
-            int rBodies = CountBodies(rover);
-            int rAttach = CountAttachJoints(rover);
-            int rUncached = CountUncachedBodies(rover);
-            int rTfBad = CountTransformMismatches(rover);
-            int rColBad = CountColliderMismatches(rover);
-            Log("ROVER_STATE parts=" + rParts + " bodies=" + rBodies + " attachJ=" + rAttach +
-                " uncached=" + rUncached + " tfBad=" + rTfBad + " colBad=" + rColBad +
-                " localCoM=" + rover.localCoM + " moi=" + rover.MOI);
-            Check(IsWelded(rover), "rover is welded");
-            Check(rBodies == 5, "rover bodies=5 got " + rBodies);
-            Check(rBodies < rParts, "rover reduced body count");
-            Check(rAttach == 4, "rover attachJoints=4 got " + rAttach);
-            Check(rUncached == 0, "rover uncachedBodies=0 got " + rUncached);
-            Check(rTfBad == 0, "rover tfBad=0 got " + rTfBad);
-            Check(rColBad == 0, "rover colBad=0 got " + rColBad);
-            Check(IsFinite(rover.localCoM) && IsFinite(rover.MOI), "rover finite CoM/MOI");
-
-            // Release brakes and drive forward
-            rover.ActionGroups.SetGroup(KSPActionGroup.Brakes, false);
-            Vector3 startPos = rover.GetWorldPos3D();
-            float maxFwdSpeed = 0f;
-            float maxReverseSpeed = 0f;
-            float maxSteerAngle = 0f;
-
-            rover.OnFlyByWire += DriveFBW;
-            try
-            {
-                // Forward drive
-                cmdThrottle = 0.8f;
-                cmdSteer = 0f;
-                for (int i = 0; i < 160; i++)
-                {
-                    yield return Step;
-                    float spd = Vector3.Dot(rover.srf_velocity, rover.ReferenceTransform.up);
-                    if (spd > maxFwdSpeed) maxFwdSpeed = spd;
-                }
-                float fwdDisp = Vector3.Distance(startPos, rover.GetWorldPos3D());
-                Log("ROVER_FWD maxFwdSpeed=" + maxFwdSpeed.ToString("F3") + " disp=" + fwdDisp.ToString("F3"));
-                Check(maxFwdSpeed > 0.3f && fwdDisp > 0.5f, "rover forward drive moved");
-
-                // Steering check while moving
-                Vector3 preSteerFwd = rover.ReferenceTransform.up;
-                cmdThrottle = 0.5f;
-                cmdSteer = 0.9f;
-                for (int i = 0; i < 120; i++)
-                {
-                    yield return Step;
-                    float ang = Vector3.Angle(preSteerFwd, rover.ReferenceTransform.up);
-                    if (ang > maxSteerAngle) maxSteerAngle = ang;
-                }
-                Log("ROVER_STEER maxAngle=" + maxSteerAngle.ToString("F2"));
-                Check(maxSteerAngle > 2.0f, "rover steering turned vessel");
-
-                // Brakes check
-                double preBrakeSpeed = rover.srfSpeed;
-                cmdThrottle = 0f;
-                cmdSteer = 0f;
-                rover.ActionGroups.SetGroup(KSPActionGroup.Brakes, true);
-                for (int i = 0; i < 180; i++) yield return Step;
-                double postBrakeSpeed = rover.srfSpeed;
-                Log("ROVER_BRAKE pre=" + preBrakeSpeed.ToString("F3") + " post=" + postBrakeSpeed.ToString("F3"));
-                Check(postBrakeSpeed < preBrakeSpeed || postBrakeSpeed < 0.5, "rover brakes decelerated");
-
-                // Reverse drive check
-                rover.ActionGroups.SetGroup(KSPActionGroup.Brakes, false);
-                cmdThrottle = -0.8f;
-                cmdSteer = 0f;
-                for (int i = 0; i < 180; i++)
-                {
-                    yield return Step;
-                    float revSpd = -Vector3.Dot(rover.srf_velocity, rover.ReferenceTransform.up);
-                    if (revSpd > maxReverseSpeed) maxReverseSpeed = revSpd;
-                }
-                Log("ROVER_REV maxReverseSpeed=" + maxReverseSpeed.ToString("F3"));
-                Check(maxReverseSpeed > 0.1f, "rover reverse drive moved");
-            }
-            finally
-            {
-                cmdThrottle = 0f;
-                cmdSteer = 0f;
-                rover.OnFlyByWire -= DriveFBW;
-                rover.ActionGroups.SetGroup(KSPActionGroup.Brakes, true);
-            }
-
-            Check(IsFinite(rover.GetWorldPos3D()) && IsFinite(rover.rootPart.rb.velocity), "rover post-drive finite");
-            Check(rover.parts.Count == rParts, "rover survived intact without losing parts");
-
-            // === SCENARIO 2: Retractable Landing Gear Lander (4x GearSmall) ===
-            executedScenarios++;
-            Log("=== SCENARIO 2: retractable_gear ===");
-            Vessel lander = FlightGlobals.VesselsLoaded.Single(x => x.vesselName == "WheelLab GearLander");
-            FlightGlobals.SetActiveVessel(lander);
-            for (int i = 0; i < 40; i++) yield return Step;
-
-            yield return WaitForAutoWeld(lander, 180, 5, "lander");
-            int lParts = lander.parts.Count;
-            int lBodies = CountBodies(lander);
-            int lAttach = CountAttachJoints(lander);
-            int lColBad = CountColliderMismatches(lander);
-            Log("LANDER_STATE parts=" + lParts + " bodies=" + lBodies + " attachJ=" + lAttach +
-                " colBad=" + lColBad + " localCoM=" + lander.localCoM + " moi=" + lander.MOI);
-            Check(IsWelded(lander), "lander is welded");
-            Check(lBodies == 5 && lBodies < lParts, "lander bodies=5 got " + lBodies);
-            Check(lAttach == 4, "lander attachJoints=4 got " + lAttach);
-            Check(lColBad == 0, "lander colBad=0 got " + lColBad);
-            Check(IsFinite(lander.localCoM) && IsFinite(lander.MOI), "lander finite CoM/MOI");
-
-            // Retract & deploy landing gear
-            List<ModuleWheelDeployment> gears = lander.FindPartModulesImplementing<ModuleWheelDeployment>();
-            Check(gears.Count == 4, "lander found 4 ModuleWheelDeployment got " + gears.Count);
-            float initialPos = gears.Count > 0 ? gears[0].position : -1f;
-            lander.ActionGroups.ToggleGroup(KSPActionGroup.Gear);
-            for (int i = 0; i < 120; i++) yield return Step;
-            float midPos = gears.Count > 0 ? gears[0].position : -1f;
-            lander.ActionGroups.ToggleGroup(KSPActionGroup.Gear);
-            for (int i = 0; i < 120; i++) yield return Step;
-            float finalPos = gears.Count > 0 ? gears[0].position : -1f;
-            Log("GEAR_CYCLE initial=" + initialPos.ToString("F3") + " mid=" + midPos.ToString("F3") + " final=" + finalPos.ToString("F3"));
-            Check(Math.Abs(midPos - initialPos) > 0.05f, "gear retracted/moved on toggle");
-            Check(lander.parts.Count == lParts && IsFinite(lander.GetWorldPos3D()), "lander survived gear cycle");
-            Check(CountColliderMismatches(lander) == 0, "lander colBad=0 after gear cycle");
+            yield return RunSafe(RunBody(), "RunBody");
         }
         finally
         {
@@ -558,5 +459,142 @@ public class WheelLab : MonoBehaviour
             Log("DONE failures=" + failures + " executedScenarios=" + executedScenarios);
             if (running) Application.Quit();
         }
+    }
+
+    private IEnumerator RunBody()
+    {
+        SetEnabledSetting(true);
+        yield return LoadGeneratedSave();
+
+        // === SCENARIO 1: Stock Rover (4x roverWheel1) ===
+        executedScenarios++;
+        Log("=== SCENARIO 1: stock_rover ===");
+        Vessel rover = FlightGlobals.VesselsLoaded.Single(x => x.vesselName == "WheelLab Rover");
+        FlightGlobals.SetActiveVessel(rover);
+        for (int i = 0; i < 40; i++) yield return Step;
+
+        yield return WaitForAutoWeld(rover, 180, 5, "rover");
+        int rParts = rover.parts.Count;
+        int rBodies = CountBodies(rover);
+        int rAttach = CountAttachJoints(rover);
+        int rUncached = CountUncachedBodies(rover);
+        int rTfBad = CountTransformMismatches(rover);
+        int rColBad = CountColliderMismatches(rover);
+        Log("ROVER_STATE parts=" + rParts + " bodies=" + rBodies + " attachJ=" + rAttach +
+            " uncached=" + rUncached + " tfBad=" + rTfBad + " colBad=" + rColBad +
+            " localCoM=" + rover.localCoM + " moi=" + rover.MOI);
+        Check(IsWelded(rover), "rover is welded");
+        Check(rBodies == 5, "rover bodies=5 got " + rBodies);
+        Check(rBodies < rParts, "rover reduced body count");
+        Check(rAttach == 4, "rover attachJoints=4 got " + rAttach);
+        Check(rUncached == 0, "rover uncachedBodies=0 got " + rUncached);
+        Check(rTfBad == 0, "rover tfBad=0 got " + rTfBad);
+        Check(rColBad == 0, "rover colBad=0 got " + rColBad);
+        Check(IsFinite(rover.localCoM) && IsFinite(rover.MOI), "rover finite CoM/MOI");
+
+        // Release brakes and drive forward
+        rover.ActionGroups.SetGroup(KSPActionGroup.Brakes, false);
+        Vector3 startPos = rover.GetWorldPos3D();
+        float maxFwdSpeed = 0f;
+        float maxReverseSpeed = 0f;
+        float maxSteerAngle = 0f;
+
+        rover.OnFlyByWire += DriveFBW;
+        try
+        {
+            // Forward drive
+            cmdThrottle = 0.8f;
+            cmdSteer = 0f;
+            for (int i = 0; i < 160; i++)
+            {
+                yield return Step;
+                float spd = Vector3.Dot(rover.srf_velocity, rover.ReferenceTransform.up);
+                if (spd > maxFwdSpeed) maxFwdSpeed = spd;
+            }
+            float fwdDisp = Vector3.Distance(startPos, rover.GetWorldPos3D());
+            Log("ROVER_FWD maxFwdSpeed=" + maxFwdSpeed.ToString("F3") + " disp=" + fwdDisp.ToString("F3"));
+            Check(maxFwdSpeed > 0.3f && fwdDisp > 0.5f, "rover forward drive moved");
+
+            // Steering check while moving
+            Vector3 preSteerFwd = rover.ReferenceTransform.up;
+            cmdThrottle = 0.5f;
+            cmdSteer = 0.9f;
+            for (int i = 0; i < 120; i++)
+            {
+                yield return Step;
+                float ang = Vector3.Angle(preSteerFwd, rover.ReferenceTransform.up);
+                if (ang > maxSteerAngle) maxSteerAngle = ang;
+            }
+            Log("ROVER_STEER maxAngle=" + maxSteerAngle.ToString("F2"));
+            Check(maxSteerAngle > 2.0f, "rover steering turned vessel");
+
+            // Brakes check
+            double preBrakeSpeed = rover.srfSpeed;
+            cmdThrottle = 0f;
+            cmdSteer = 0f;
+            rover.ActionGroups.SetGroup(KSPActionGroup.Brakes, true);
+            for (int i = 0; i < 180; i++) yield return Step;
+            double postBrakeSpeed = rover.srfSpeed;
+            Log("ROVER_BRAKE pre=" + preBrakeSpeed.ToString("F3") + " post=" + postBrakeSpeed.ToString("F3"));
+            Check(postBrakeSpeed < preBrakeSpeed || postBrakeSpeed < 0.5, "rover brakes decelerated");
+
+            // Reverse drive check
+            rover.ActionGroups.SetGroup(KSPActionGroup.Brakes, false);
+            cmdThrottle = -0.8f;
+            cmdSteer = 0f;
+            for (int i = 0; i < 180; i++)
+            {
+                yield return Step;
+                float revSpd = -Vector3.Dot(rover.srf_velocity, rover.ReferenceTransform.up);
+                if (revSpd > maxReverseSpeed) maxReverseSpeed = revSpd;
+            }
+            Log("ROVER_REV maxReverseSpeed=" + maxReverseSpeed.ToString("F3"));
+            Check(maxReverseSpeed > 0.1f, "rover reverse drive moved");
+        }
+        finally
+        {
+            cmdThrottle = 0f;
+            cmdSteer = 0f;
+            rover.OnFlyByWire -= DriveFBW;
+            rover.ActionGroups.SetGroup(KSPActionGroup.Brakes, true);
+        }
+
+        Check(IsFinite(rover.GetWorldPos3D()) && IsFinite(rover.rootPart.rb.velocity), "rover post-drive finite");
+        Check(rover.parts.Count == rParts, "rover survived intact without losing parts");
+
+        // === SCENARIO 2: Retractable Landing Gear Lander (4x GearSmall) ===
+        executedScenarios++;
+        Log("=== SCENARIO 2: retractable_gear ===");
+        Vessel lander = FlightGlobals.VesselsLoaded.Single(x => x.vesselName == "WheelLab GearLander");
+        FlightGlobals.SetActiveVessel(lander);
+        for (int i = 0; i < 40; i++) yield return Step;
+
+        yield return WaitForAutoWeld(lander, 180, 5, "lander");
+        int lParts = lander.parts.Count;
+        int lBodies = CountBodies(lander);
+        int lAttach = CountAttachJoints(lander);
+        int lColBad = CountColliderMismatches(lander);
+        Log("LANDER_STATE parts=" + lParts + " bodies=" + lBodies + " attachJ=" + lAttach +
+            " colBad=" + lColBad + " localCoM=" + lander.localCoM + " moi=" + lander.MOI);
+        Check(IsWelded(lander), "lander is welded");
+        Check(lBodies == 5 && lBodies < lParts, "lander bodies=5 got " + lBodies);
+        Check(lAttach == 4, "lander attachJoints=4 got " + lAttach);
+        Check(lColBad == 0, "lander colBad=0 got " + lColBad);
+        Check(IsFinite(lander.localCoM) && IsFinite(lander.MOI), "lander finite CoM/MOI");
+
+        // Retract & deploy landing gear
+        List<ModuleWheelDeployment> gears = lander.FindPartModulesImplementing<ModuleWheelDeployment>();
+        Check(gears.Count == 4, "lander found 4 ModuleWheelDeployment got " + gears.Count);
+        float initialPos = gears.Count > 0 ? gears[0].position : -1f;
+        lander.ActionGroups.ToggleGroup(KSPActionGroup.Gear);
+        for (int i = 0; i < 120; i++) yield return Step;
+        float midPos = gears.Count > 0 ? gears[0].position : -1f;
+        lander.ActionGroups.ToggleGroup(KSPActionGroup.Gear);
+        for (int i = 0; i < 120; i++) yield return Step;
+        float finalPos = gears.Count > 0 ? gears[0].position : -1f;
+        Log("GEAR_CYCLE initial=" + initialPos.ToString("F3") + " mid=" + midPos.ToString("F3") + " final=" + finalPos.ToString("F3"));
+        Check(Math.Abs(midPos - initialPos) > 0.05f, "gear retracted/moved on toggle");
+        Check(lander.parts.Count == lParts && IsFinite(lander.GetWorldPos3D()), "lander survived gear cycle");
+        Check(CountColliderMismatches(lander) == 0, "lander colBad=0 after gear cycle");
     }
 }

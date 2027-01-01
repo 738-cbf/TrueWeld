@@ -462,6 +462,17 @@ public class MultiplayerLab : MonoBehaviour
         Check(HighLogic.LoadedScene == GameScenes.SPACECENTER, "Entered multiplayer SpaceCenter");
     }
 
+    private static AvailablePart FindPartInfo(string name)
+    {
+        AvailablePart info = PartLoader.getPartInfoByName(name);
+        if (info == null && name.IndexOf('_') >= 0)
+        {
+            info = PartLoader.getPartInfoByName(name.Replace('_', '.'));
+        }
+
+        return info;
+    }
+
     private ConfigNode BuildStackVesselNode(string vesselName, string[] partNames, Orbit orbit, Vessel.Situations situation, string landedAt)
     {
         ConfigNode[] partNodes = new ConfigNode[partNames.Length];
@@ -470,7 +481,7 @@ public class MultiplayerLab : MonoBehaviour
 
         for (int i = 0; i < partNames.Length; i++)
         {
-            AvailablePart info = PartLoader.getPartInfoByName(partNames[i]);
+            AvailablePart info = FindPartInfo(partNames[i]);
             if (info == null || info.partPrefab == null)
             {
                 throw new Exception("Stock part not found: " + partNames[i]);
@@ -521,18 +532,39 @@ public class MultiplayerLab : MonoBehaviour
         return vn;
     }
 
+    private bool SpawnNodeReady(string vesselName, string[] partNames, double altitudeMeters, out int vesselIdx)
+    {
+        vesselIdx = -1;
+        try
+        {
+            CelestialBody kerbin = FlightGlobals.Bodies[1];
+            double ut = Planetarium.GetUniversalTime();
+            Orbit orbit = new Orbit(0.0, 0.0, kerbin.Radius + altitudeMeters, 0.0, 0.0, 0.0, ut, kerbin);
+            orbit.UpdateFromUT(ut);
+
+            ConfigNode vesselNode = BuildStackVesselNode(vesselName, partNames, orbit, Vessel.Situations.ORBITING, String.Empty);
+            ProtoVessel pv = new ProtoVessel(vesselNode, HighLogic.CurrentGame);
+            HighLogic.CurrentGame.flightState.protoVessels.Add(pv);
+            vesselIdx = HighLogic.CurrentGame.flightState.protoVessels.Count - 1;
+            Log("SPAWNING vessel=" + vesselName + " parts=" + partNames.Length + " alt=" + altitudeMeters + " idx=" + vesselIdx);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Log("SPAWN_ERROR " + ex);
+            Check(false, "SpawnNodeReady exception: " + ex.Message);
+            return false;
+        }
+    }
+
     private IEnumerator SpawnAndFocusVessel(string vesselName, string[] partNames, double altitudeMeters, Vector3d relOffset)
     {
-        CelestialBody kerbin = FlightGlobals.Bodies[1];
-        double ut = Planetarium.GetUniversalTime();
-        Orbit orbit = new Orbit(0.0, 0.0, kerbin.Radius + altitudeMeters, 0.0, 0.0, 0.0, ut, kerbin);
-        orbit.UpdateFromUT(ut);
+        int idx;
+        if (!SpawnNodeReady(vesselName, partNames, altitudeMeters, out idx))
+        {
+            yield break;
+        }
 
-        ConfigNode vesselNode = BuildStackVesselNode(vesselName, partNames, orbit, Vessel.Situations.ORBITING, String.Empty);
-        ProtoVessel pv = new ProtoVessel(vesselNode, HighLogic.CurrentGame);
-        HighLogic.CurrentGame.flightState.protoVessels.Add(pv);
-        int idx = HighLogic.CurrentGame.flightState.protoVessels.Count - 1;
-        Log("SPAWNING vessel=" + vesselName + " parts=" + partNames.Length + " alt=" + altitudeMeters + " idx=" + idx);
         FlightDriver.StartAndFocusVessel(HighLogic.CurrentGame, idx);
 
         float deadline = Time.realtimeSinceStartup + 30f;
@@ -633,21 +665,30 @@ public class MultiplayerLab : MonoBehaviour
             yield break;
         }
 
-        // Build a LaunchPad ProtoVessel at KSC and verify SafetyBubbleSystem flags it.
-        CelestialBody kerbin = FlightGlobals.Bodies[1];
-        double padLat = -0.0972077;
-        double padLon = -74.5576726;
-        double padAlt = 72.0;
-        Orbit padOrbit = new Orbit(0.0, 0.0, kerbin.Radius + padAlt, 0.0, 0.0, 0.0, Planetarium.GetUniversalTime(), kerbin);
-        ConfigNode vn = BuildStackVesselNode("TW_PadCheck", new[] { "mk1pod_v2", "fuelTankSmallFlat" }, padOrbit, Vessel.Situations.PRELAUNCH, "LaunchPad");
-        vn.SetValue("lat", padLat, true);
-        vn.SetValue("lon", padLon, true);
-        vn.SetValue("alt", padAlt, true);
-        ProtoVessel padPv = new ProtoVessel(vn, HighLogic.CurrentGame);
-        MethodInfo m = safetyBubbleSystemType.GetMethod("IsInSafetyBubble", new[] { typeof(ProtoVessel) });
-        bool inBubble = m != null && (bool)m.Invoke(singleton, new object[] { padPv });
-        Log("SAFETY_BUBBLE_PAD_CHECK inBubble=" + inBubble);
-        Check(inBubble, "SafetyBubbleSystem detects LaunchPad craft inside safety bubble");
+        try
+        {
+            // Build a LaunchPad ProtoVessel at KSC and verify SafetyBubbleSystem flags it.
+            CelestialBody kerbin = FlightGlobals.Bodies[1];
+            double padLat = -0.0972077;
+            double padLon = -74.5576726;
+            double padAlt = 72.0;
+            Orbit padOrbit = new Orbit(0.0, 0.0, kerbin.Radius + padAlt, 0.0, 0.0, 0.0, Planetarium.GetUniversalTime(), kerbin);
+            ConfigNode vn = BuildStackVesselNode("TW_PadCheck", new[] { "mk1pod.v2", "fuelTankSmallFlat" }, padOrbit, Vessel.Situations.PRELAUNCH, "LaunchPad");
+            vn.SetValue("lat", padLat, true);
+            vn.SetValue("lon", padLon, true);
+            vn.SetValue("alt", padAlt, true);
+            ProtoVessel padPv = new ProtoVessel(vn, HighLogic.CurrentGame);
+            MethodInfo m = safetyBubbleSystemType.GetMethod("IsInSafetyBubble", new[] { typeof(ProtoVessel) });
+            bool inBubble = m != null && (bool)m.Invoke(singleton, new object[] { padPv });
+            Log("SAFETY_BUBBLE_PAD_CHECK inBubble=" + inBubble);
+            Check(inBubble, "SafetyBubbleSystem detects LaunchPad craft inside safety bubble");
+        }
+        catch (Exception ex)
+        {
+            Log("SAFETY_BUBBLE_PAD_ERROR " + ex);
+            Check(false, "CheckSafetyBubbleAtPad exception: " + ex.Message);
+        }
+
         yield return null;
     }
 
@@ -656,12 +697,12 @@ public class MultiplayerLab : MonoBehaviour
         string[] stackParts =
         {
             "dockingPort2",
-            "probeCoreOcto_v2",
+            "probeCoreOcto.v2",
             "sasModule",
             "rcsTankMini",
             "fuelTankSmallFlat",
             "fuelTankSmall",
-            "liquidEngine2_v2"
+            "liquidEngine2.v2"
         };
 
         string vesselName = "TW_MP_" + lmpUser;
@@ -791,7 +832,7 @@ public class MultiplayerLab : MonoBehaviour
 
         if (attemptDock)
         {
-            string[] probeParts = { "dockingPort2", "probeCoreOcto_v2", "sasModule", "rcsTankMini" };
+            string[] probeParts = { "dockingPort2", "probeCoreOcto.v2", "sasModule", "rcsTankMini" };
             yield return SpawnAndFocusVessel("TW_MP_SEC_" + lmpUser, probeParts, 150000.0, new Vector3d(15.0, 0.0, 0.0));
             Vessel own = FlightGlobals.ActiveVessel;
             if (own != null)

@@ -557,6 +557,91 @@ public class MultiplayerLab : MonoBehaviour
         }
     }
 
+    private static double ComputeStackHeightBelowRoot(string[] partNames)
+    {
+        double belowRoot = 0.0;
+        for (int i = 0; i < partNames.Length; i++)
+        {
+            AvailablePart info = FindPartInfo(partNames[i]);
+            if (info == null || info.partPrefab == null)
+            {
+                continue;
+            }
+
+            Part prefab = info.partPrefab;
+            AttachNode top = prefab.FindAttachNode("top");
+            AttachNode bottom = prefab.FindAttachNode("bottom");
+            float topY = top != null ? top.position.y : 0.25f;
+            float bottomY = bottom != null ? bottom.position.y : -0.25f;
+            belowRoot += i == 0 ? -bottomY : (topY - bottomY);
+        }
+
+        return Math.Max(0.5, belowRoot);
+    }
+
+    private bool SpawnPadNodeReady(string vesselName, string[] partNames, out int vesselIdx)
+    {
+        vesselIdx = -1;
+        try
+        {
+            CelestialBody kerbin = FlightGlobals.Bodies[1];
+            double padLat = -0.0972077;
+            double padLon = -74.5576726;
+            double groundAlt = Math.Max(73.0, kerbin.TerrainAltitude(padLat, padLon, false));
+            double belowRoot = ComputeStackHeightBelowRoot(partNames);
+            double padAlt = groundAlt + belowRoot + 0.5;
+            double ut = Planetarium.GetUniversalTime();
+            Orbit padOrbit = new Orbit(0.0, 0.0, kerbin.Radius + padAlt, 0.0, 0.0, 0.0, ut, kerbin);
+            padOrbit.UpdateFromUT(ut);
+
+            ConfigNode vesselNode = BuildStackVesselNode(vesselName, partNames, padOrbit, Vessel.Situations.PRELAUNCH, "LaunchPad");
+            Vector3d worldPos = kerbin.GetWorldSurfacePosition(padLat, padLon, padAlt);
+            Vector3 worldUp = (Vector3)(worldPos - kerbin.position).normalized;
+            Quaternion worldRot = Quaternion.FromToRotation(Vector3.up, worldUp);
+            vesselNode.SetValue("lat", padLat, true);
+            vesselNode.SetValue("lon", padLon, true);
+            vesselNode.SetValue("alt", padAlt, true);
+            vesselNode.SetValue("rot", KSPUtil.WriteQuaternion(worldRot), true);
+            vesselNode.SetValue("nrm", "0,1,0", true);
+            vesselNode.SetValue("hgt", belowRoot + 0.5, true);
+
+            ProtoVessel pv = new ProtoVessel(vesselNode, HighLogic.CurrentGame);
+            HighLogic.CurrentGame.flightState.protoVessels.Add(pv);
+            vesselIdx = HighLogic.CurrentGame.flightState.protoVessels.Count - 1;
+            Log("SPAWNING_PAD vessel=" + vesselName + " parts=" + partNames.Length + " alt=" + padAlt.ToString("F2", CultureInfo.InvariantCulture) + " idx=" + vesselIdx);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Log("SPAWN_PAD_ERROR " + ex);
+            Check(false, "SpawnPadNodeReady exception: " + ex.Message);
+            return false;
+        }
+    }
+
+    private IEnumerator SpawnAndFocusPadVessel(string vesselName, string[] partNames)
+    {
+        int idx;
+        if (!SpawnPadNodeReady(vesselName, partNames, out idx))
+        {
+            yield break;
+        }
+
+        FlightDriver.StartAndFocusVessel(HighLogic.CurrentGame, idx);
+
+        float deadline = Time.realtimeSinceStartup + 30f;
+        while ((!FlightGlobals.ready || FlightGlobals.ActiveVessel == null || FlightGlobals.ActiveVessel.packed) &&
+               Time.realtimeSinceStartup < deadline)
+        {
+            yield return null;
+        }
+
+        for (int i = 0; i < 20; i++)
+        {
+            yield return Step;
+        }
+    }
+
     private IEnumerator SpawnAndFocusVessel(string vesselName, string[] partNames, double altitudeMeters, Vector3d relOffset)
     {
         int idx;
@@ -707,10 +792,13 @@ public class MultiplayerLab : MonoBehaviour
 
         string vesselName = "TW_MP_" + lmpUser;
         yield return CheckSafetyBubbleAtPad();
-        yield return SpawnAndFocusVessel(vesselName, stackParts, 150000.0, Vector3d.zero);
+
+        // 0. Live LaunchPad flight verification inside the LMP safety bubble:
+        //    the local player's own active vessel must NOT be deferred inside the bubble.
+        yield return SpawnAndFocusPadVessel(vesselName, stackParts);
 
         Vessel v = FlightGlobals.ActiveVessel;
-        Check(v != null, "Primary vessel spawned and focused");
+        Check(v != null, "Primary pad vessel spawned and focused");
         if (v == null)
         {
             yield break;
@@ -718,9 +806,47 @@ public class MultiplayerLab : MonoBehaviour
 
         Check(CompatIsLoaded(), "MultiplayerCompat.IsLoaded == true");
         Check(CompatIsConnected(), "MultiplayerCompat.IsConnected == true");
+        bool padInBubble = CompatIsInSafetyBubble(v);
+        Log("PAD_LIVE_CHECK vessel=" + v.vesselName + " inBubble=" + padInBubble +
+            " situation=" + v.situation + " landedAt=" + v.landedAt + " parts=" + v.parts.Count);
+        Check(padInBubble, "Live LaunchPad vessel is inside LMP safety bubble");
+
+        string padSkipReason;
+        bool padShouldSkip = CompatShouldSkipWeld(v, out padSkipReason);
+        Log("PAD_GUARD shouldSkip=" + padShouldSkip + " reason=" + (padSkipReason ?? "none"));
+        Check(!padShouldSkip, "Active LaunchPad vessel is NOT skipped inside safety bubble");
+
+        yield return WaitForAutoWeld(v, 180, "primary_pad");
+        AssertWeldedInvariant(v, "primary_pad");
+
+        // Transition the same vessel cleanly from LaunchPad into 150 km circular Kerbin orbit
+        // so no extra test vessel is left on the server or in the flight state.
+        FlightGlobals.fetch.SetShipOrbit(1, 0.0, 750000.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        yield return new WaitForSecondsRealtime(2f);
+        float orbitDeadline = Time.realtimeSinceStartup + 10f;
+        while ((FlightGlobals.ActiveVessel == null ||
+                FlightGlobals.ActiveVessel.packed ||
+                FlightGlobals.ActiveVessel.situation != Vessel.Situations.ORBITING) &&
+               Time.realtimeSinceStartup < orbitDeadline)
+        {
+            yield return null;
+        }
+
+        for (int i = 0; i < 20; i++)
+        {
+            yield return Step;
+        }
+
+        v = FlightGlobals.ActiveVessel;
+        Check(v != null && v.situation == Vessel.Situations.ORBITING, "Primary vessel moved to 150 km orbit");
+        if (v == null)
+        {
+            yield break;
+        }
+
         Check(!CompatIsInSafetyBubble(v), "Orbital vessel is outside LMP safety bubble");
 
-        // 1. Auto-weld in orbit
+        // 1. Auto-weld invariant in orbit
         yield return WaitForAutoWeld(v, 180, "primary_initial");
         AssertWeldedInvariant(v, "primary_initial");
         Check(!CompatIsVesselRemote(v), "Own orbital vessel is NOT classified remote");

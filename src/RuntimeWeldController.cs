@@ -12,9 +12,10 @@ namespace RuntimeWeldPrototype
     [KSPAddon(KSPAddon.Startup.Flight, false)]
     public sealed class RuntimeWeldController : MonoBehaviour
     {
-        private const string VersionString = "0.3.0-beta.1";
+        private const string VersionString = "0.3.0-beta.2";
         private const string HarmonyId = "ksp.physicsoptimization.runtimeweldprototype";
         private const float HealthHeartbeatIntervalSeconds = 30f;
+        private const float DeferredRetryIntervalSeconds = 1.0f;
 
         private static bool harmonyAttempted;
         private static bool harmonyApplied;
@@ -39,11 +40,14 @@ namespace RuntimeWeldPrototype
             new Dictionary<int, int>();
         private readonly Dictionary<int, string> lmpSkipReasons =
             new Dictionary<int, string>();
+        private readonly List<int> deferredRetryKeys = new List<int>();
+        private readonly List<Vessel> deferredRetryVessels = new List<Vessel>();
         private Part pendingDocker;
         private Part pendingDockee;
         private Vessel displayedVessel;
         private float nextStatsRefresh;
         private float nextHeartbeat;
+        private float nextDeferredRetry;
         private int bodyCount, jointCount, physicsJointCount;
 
         private Rect windowRect = new Rect(20f, 120f, 390f, 200f);
@@ -66,6 +70,7 @@ namespace RuntimeWeldPrototype
             autoWeldSkipSignatures.Clear();
             lmpSkipReasons.Clear();
             nextHeartbeat = Time.unscaledTime + HealthHeartbeatIntervalSeconds;
+            nextDeferredRetry = 0f;
 
             GameEvents.onFlightReady.Add(OnFlightReady);
             GameEvents.onVesselGoOffRails.Add(OnVesselGoOffRails);
@@ -208,6 +213,8 @@ namespace RuntimeWeldPrototype
             pendingTopologyVessels.Clear();
             autoWeldSkipSignatures.Clear();
             lmpSkipReasons.Clear();
+            deferredRetryKeys.Clear();
+            deferredRetryVessels.Clear();
             topologyCoroutine = null;
         }
 
@@ -242,6 +249,66 @@ namespace RuntimeWeldPrototype
                 nextHeartbeat = Time.unscaledTime + HealthHeartbeatIntervalSeconds;
                 LogHealthHeartbeat(active);
             }
+
+            if (CanAutoWeldNow() && lmpSkipReasons.Count > 0 && Time.unscaledTime >= nextDeferredRetry)
+            {
+                nextDeferredRetry = Time.unscaledTime + DeferredRetryIntervalSeconds;
+                RetryDeferredVessels();
+            }
+        }
+
+        private void RetryDeferredVessels()
+        {
+            deferredRetryVessels.Clear();
+            deferredRetryKeys.Clear();
+
+            List<Vessel> loaded = FlightGlobals.VesselsLoaded;
+            if (loaded != null)
+            {
+                for (int i = 0; i < loaded.Count; i++)
+                {
+                    Vessel candidate = loaded[i];
+                    if (candidate != null &&
+                        candidate.parts != null &&
+                        candidate.parts.Count >= 2 &&
+                        !WeldRegistry.IsWelded(candidate) &&
+                        lmpSkipReasons.ContainsKey(candidate.GetInstanceID()))
+                    {
+                        deferredRetryVessels.Add(candidate);
+                    }
+                }
+            }
+
+            foreach (int key in lmpSkipReasons.Keys)
+            {
+                bool found = false;
+                for (int i = 0; i < deferredRetryVessels.Count; i++)
+                {
+                    if (deferredRetryVessels[i].GetInstanceID() == key)
+                    {
+                        found = true;
+                        break;
+                    }
+                }
+
+                if (!found)
+                {
+                    deferredRetryKeys.Add(key);
+                }
+            }
+
+            for (int i = 0; i < deferredRetryKeys.Count; i++)
+            {
+                lmpSkipReasons.Remove(deferredRetryKeys[i]);
+            }
+
+            for (int i = 0; i < deferredRetryVessels.Count; i++)
+            {
+                TryQueueAutoWeld(deferredRetryVessels[i]);
+            }
+
+            deferredRetryKeys.Clear();
+            deferredRetryVessels.Clear();
         }
 
         public void FixedUpdate()
@@ -348,8 +415,13 @@ namespace RuntimeWeldPrototype
                 if (newEnabled)
                 {
                     autoWeldSkipSignatures.Clear();
+                    lmpSkipReasons.Clear();
                     status = saved ? "TrueWeld enabled. Scanning loaded craft..." : "TrueWeld enabled (settings save failed).";
                     QueueEligibleLoadedVessels();
+                    if (pendingTopologyVessels.Count == 0 && topologyCoroutine == null && vessel != null)
+                    {
+                        UpdateActiveVesselStatus(vessel);
+                    }
                 }
                 else
                 {
@@ -519,10 +591,73 @@ namespace RuntimeWeldPrototype
 
         private void OnVesselChange(Vessel vessel)
         {
-            if (vessel != null)
+            if (vessel == null)
             {
-                TryQueueAutoWeld(vessel);
+                return;
             }
+
+            WeldedVesselState activeState = WeldRegistry.Get(vessel);
+            if (activeState != null && !activeState.Invalidated)
+            {
+                status = FormatWeldedStatus(vessel, activeState);
+                return;
+            }
+
+            TryQueueAutoWeld(vessel);
+        }
+
+        private static string FormatWeldedStatus(Vessel vessel, WeldedVesselState state)
+        {
+            if (state == null || state.IsSingleIsland)
+            {
+                return "Welded: 1 body, 0 physics joints remain.";
+            }
+
+            int bodies = TelemetryRecorder.CountPhysicalBodies(vessel);
+            int joints = TelemetryRecorder.CountAttachmentJoints(vessel);
+            return "Welded: " + bodies + " bodies (" + state.Islands.Count +
+                   " islands), " + joints + " boundary attach joints.";
+        }
+
+        private void UpdateActiveVesselStatus(Vessel vessel)
+        {
+            if (vessel == null)
+            {
+                status = "Ready.";
+                return;
+            }
+
+            WeldedVesselState activeState = WeldRegistry.Get(vessel);
+            if (activeState != null && !activeState.Invalidated)
+            {
+                status = FormatWeldedStatus(vessel, activeState);
+                return;
+            }
+
+            string lmpReason;
+            if (lmpSkipReasons.TryGetValue(vessel.GetInstanceID(), out lmpReason))
+            {
+                status = "Deferred: " + lmpReason + ".";
+                return;
+            }
+
+            if (autoWeldSkipSignatures.ContainsKey(vessel.GetInstanceID()))
+            {
+                string rejection;
+                if (!Validate(vessel, out rejection))
+                {
+                    status = "Skipped: " + rejection;
+                    return;
+                }
+            }
+
+            if (vessel.packed)
+            {
+                status = "Skipped: Wait until the vessel is off rails.";
+                return;
+            }
+
+            status = "Ready.";
         }
 
         private void OnVesselWasModified(Vessel vessel)
@@ -599,6 +734,11 @@ namespace RuntimeWeldPrototype
                     BackgroundLogger.Log("LMP_SKIP", msg);
                 }
 
+                if (vessel == FlightGlobals.ActiveVessel)
+                {
+                    status = "Deferred: " + lmpReason + ".";
+                }
+
                 return;
             }
 
@@ -618,12 +758,21 @@ namespace RuntimeWeldPrototype
                     BackgroundLogger.Log("AUTOWELD_SKIP", msg);
                 }
 
+                if (vessel == FlightGlobals.ActiveVessel)
+                {
+                    status = "Skipped: " + rejection;
+                }
+
                 return;
             }
 
             autoWeldSkipSignatures.Remove(instanceId);
             QueueTopologyVessel(vessel);
             topologyGeneration++;
+            if (vessel == FlightGlobals.ActiveVessel)
+            {
+                status = "Welding " + vessel.vesselName + "...";
+            }
             BackgroundLogger.Log("AUTOWELD_QUEUE", "Queued " + vessel.vesselName + " (parts=" + partCount + ").");
             if (topologyCoroutine == null)
             {

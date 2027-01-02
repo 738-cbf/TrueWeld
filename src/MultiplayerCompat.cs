@@ -448,7 +448,7 @@ namespace RuntimeWeldPrototype
                 return true;
             }
 
-            if (IsInSafetyBubble(vessel))
+            if (IsInSafetyBubble(vessel) && !ReferenceEquals(vessel, FlightGlobals.ActiveVessel))
             {
                 reason = "LMP vessel inside safety bubble";
                 return true;

@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.3.0-beta.2 - public beta release
+
+- **Fix LMP launch-pad welding (`MultiplayerCompat.cs`):** Allow the local
+  player's own active vessel (`ReferenceEquals(vessel, FlightGlobals.ActiveVessel)`)
+  to auto-weld inside the LunaMultiplayer safety bubble (matching LMP's own
+  `Vessel_Load.PrefixLoad`, which skips `ActiveVessel`). Non-active vessels
+  inside the safety bubble remain deferred, and remote-vessel, warp, removal,
+  and pending proto-reload guards are unchanged.
+- **Automatic retry for deferred LMP vessels (`RuntimeWeldController.cs`):**
+  Re-check vessels recorded in `lmpSkipReasons` once per second (with zero
+  per-frame allocations when no vessels are deferred) and prune unloaded or
+  already-welded entries so transient deferrals (e.g., warp or proto reload)
+  clear and auto-weld automatically without requiring another game event.
+- **Fix stuck `"Scanning loaded craft..."` UI status (`RuntimeWeldController.cs`):**
+  Clear both `autoWeldSkipSignatures` and `lmpSkipReasons` when toggling
+  **Enable TrueWeld** back on, immediately report the active vessel's actual
+  state (`Welded` / `Deferred` / `Skipped` / `Ready`), update `status` on
+  active-vessel defer/skip/queue and `OnVesselChange`.
+- **Expand `tests/MultiplayerLab.cs`:** Add live KSC LaunchPad safety-bubble
+  verification confirming `inBubble=True`, `shouldSkip=False`, and immediate
+  auto-weld (`bodies=1`, `joints=0`, `comErr=0.00000`) before transitioning to
+  orbit for proto/warp/reload checks.
+- **Verified on Release `0.3.0-beta.2` (`4060FD4F...`):**
+  - `MultiplayerLab` (live LMP `0.29.2` server): 28/29 checks PASS (only the
+    pre-existing upstream LMP `SafetyBubbleSystem.FillUpPositions()` NRE on
+    `onNetworkStatusChanged`), including LaunchPad safety-bubble auto-weld
+    (`steps=0`, `bodies=1`, `attachJ=0`, `unityJ=0`, `comErr=0.00000`), orbital
+    weld, `PROTO_CHECK valid=True trueWeldLeak=False`, subspace warp, and
+    `OwnVesselReloader` auto-reweld.
+  - `Issue1Lab` (4 scenarios): `DONE failures=0`, `LOG_ERRORS=0`, `0` drift,
+    `0` broken bodies.
+  - `DockLab` (5-case matrix): `DONE failures=0`, 20/20 STEER/HOLD, max peak
+    `0.000125 rad/s`, `0` idle fuel, `0` in-flight exceptions.
+
 ## 0.3.0-beta.1 - public beta release
 
 - **Multi-island rigid-cluster welding (`IslandPartitioner.cs`, `WeldRegistry.cs`,

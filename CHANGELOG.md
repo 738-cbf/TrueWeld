@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.3.0-beta.3 - public beta release
+
+- **Fix Issue #2 — suppress autostruts across weld/dock/stage transitions
+  (`AutoStrutPatch.cs`, `RuntimeWeldController.cs`):** Track vessels actively
+  transitioning through coupling, manual welding, or topology reconciliation via
+  `weldTransitioningVessels` (`IsVesselWeldTransitioning`), and suppress
+  `Part.CycleAutoStrut` / `Part.SecureAutoStruts` whenever a vessel is welded,
+  transitioning, has demoted non-root parts (with `autoStrutMode != Off`), or
+  the target part itself is a demoted non-stock-physicsless part. Clear the
+  transition flag right before `RestoreStockPhysics` Pass 4/5 so stock
+  `ResetJoints()` cleanly re-enables autostruts.
+- **Purge stray uncached Rigidbodies & harden joint preparation
+  (`RuntimeWeldController.cs`):** Collect `doomedRbIds` from all
+  `GetComponents<Rigidbody>()` in `PrepareVesselForWeld`, always iterate
+  `vessel.parts` directly in `DestroyPhysicsJointComponents` (removing the
+  transform-mismatch fast path), purge stray/stale `Rigidbody` components on
+  non-root/non-boundary parts in `DemotePreparedParts` (clearing `part.rb` when
+  non-FULL and logging uncached stray bodies), and clean stray uncached
+  Rigidbodies on `StockPhysicsless` non-root parts before `RestoreStockPhysics`
+  Pass 1.
+- **Restore stock physics on convergence failure or weld exceptions
+  (`RuntimeWeldController.cs`):** Add `force` parameter to
+  `RestoreStockPhysics`, recreate missing attach joints and reset joints for
+  every non-root attached physical part in Pass 4 (without double-calling), and
+  invoke `RestoreStockPhysics(..., force: true)` + record
+  `autoWeldSkipSignatures` on convergence failure or exceptions across
+  `PrepareVesselForWeld`, `DemotePreparedParts`, and
+  `RepairLogicalTransformHierarchy` in both `Weld()` and
+  `ReconcileTopologyWhenSettled()`.
+- **Verified on Release `0.3.0-beta.3` (`94AD67302D7323E21D4882F53E6227F6D5C16D546436495A8705696100F911B4`, 122,368 B):**
+  - `Issue2Lab` (4 scenarios, `.research\beta3-run\01-issue2lab-*`): `executedScenarios=4`, `nonConvergence=0`, `LOG_ERRORS=0`, `FALLBACK_WARNINGS=0`, `sessionERROR=0`.
+    - `dock_welded_with_autostruts` (12p station / 11 autostruts + 9p probe / 8 autostruts): pre-dock `1/0/0/0/0/0` `comErr=0.00000`; merged 21p welded in 5 steps (`mass=22.0875/22.0875`, `comErr=0.00000`, `maxDrift=0.000000m`); undock split `1/0/0/0/0/0` each; redock 21p `1/0/0/0/0/0` `comErr=0.00000`. (Minor test-craft SAS/RCS overshoot `peak=0.0162 rad/s` damping `0.009389 -> 0.002899 -> 0.002135 rad/s`, `idleFuel=0.0188`; not a weld/drift issue.)
+    - `staging_boosters_with_autostruts` (15p w/ 2x `ModuleAnchoredDecoupler`, 2x `strutConnector`, 14 autostruts): core (5p) + both radial boosters (5p each) converged in 0 steps to `1/0/0/0/0/0`, `comErr=0.00000`, `didNotConverge=0`.
+    - `stray_uncached_rb_recovery` (`bodies=2 uncached=1`): `Weld(v)` purged stray RB (`[WARN] Purged 1 uncached stray Rigidbody component`) and converged to `1/0/0/0/0/0`, `comErr=0.00000`.
+    - `restore_stock_physics_force` (`bodies=2 uncached=1 attachJ=0`): `RestoreStockPhysics(..., force: true)` returned `True`, `welded=False bodies=8 attachJ=7 diff=1 uncached=0 demotedPhys=0 worldAnchoredJ=0 brokenPhys=0`, `maxDrift=0.000001m`.
+  - `DockLab` (`.research\beta3-run\02-docklab-*`): `DONE failures=0`, 20/20 STEER/HOLD PASS, max peak `7.98e-5 rad/s`, `idleFuel=0` on all 20/20, `didNotConverge=0`, `missingInertia=0`, `partJointErr=0`, `sessionERROR=0`, `sessionWARN=0`.
+  - `WheelLab` (`.research\beta3-run\03-wheellab-*`): `LOG_ERRORS=0`, `FALLBACK_WARNINGS=0`, `didNotConverge=0`, `sessionERROR=0`, `sessionWARN=0`. Rover 12p->5 bodies/4 attachJ PASS (`fwd=18.057`, `steer=90.51°`, `brake=21.300->0.002`, `rev=20.196`); lander gear cycle `1.000 -> 0.471 -> 1.000` (identical pre-existing `WheelLab` runway-gear behavior as `beta.1` baseline).
+
 ## 0.3.0-beta.2 - public beta release
 
 - **Fix LMP launch-pad welding (`MultiplayerCompat.cs`):** Allow the local

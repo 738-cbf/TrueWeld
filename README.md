@@ -77,7 +77,7 @@ Logging runs automatically in the background. When reporting an issue, please at
 .\build.ps1 -KspRoot "<path-to-KSP>" -Configuration Release
 
 # Package a self-contained release zip under dist/
-.\package.ps1 -KspRoot "<path-to-KSP>" -Version "0.3.0-beta.2"
+.\package.ps1 -KspRoot "<path-to-KSP>" -Version "0.3.0-beta.3"
 ```
 
 ---

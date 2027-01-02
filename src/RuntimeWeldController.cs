@@ -12,7 +12,7 @@ namespace RuntimeWeldPrototype
     [KSPAddon(KSPAddon.Startup.Flight, false)]
     public sealed class RuntimeWeldController : MonoBehaviour
     {
-        private const string VersionString = "0.3.0-beta.2";
+        private const string VersionString = "0.3.0-beta.3";
         private const string HarmonyId = "ksp.physicsoptimization.runtimeweldprototype";
         private const float HealthHeartbeatIntervalSeconds = 30f;
         private const float DeferredRetryIntervalSeconds = 1.0f;
@@ -20,6 +20,8 @@ namespace RuntimeWeldPrototype
         private static bool harmonyAttempted;
         private static bool harmonyApplied;
         private static readonly bool LabMode = Environment.GetCommandLineArgs().Contains("-trueweld-lab");
+        private static readonly HashSet<Guid> weldTransitioningVessels = new HashSet<Guid>();
+        private static Guid activeManualWeldVesselId;
 
         private static readonly FieldInfo PartAttachedField =
             AccessTools.Field(typeof(Part), "attached");
@@ -42,6 +44,7 @@ namespace RuntimeWeldPrototype
             new Dictionary<int, string>();
         private readonly List<int> deferredRetryKeys = new List<int>();
         private readonly List<Vessel> deferredRetryVessels = new List<Vessel>();
+        private readonly List<Guid> staleTransitionIds = new List<Guid>();
         private Part pendingDocker;
         private Part pendingDockee;
         private Vessel displayedVessel;
@@ -69,6 +72,8 @@ namespace RuntimeWeldPrototype
             RuntimeWeldSettings.Load();
             autoWeldSkipSignatures.Clear();
             lmpSkipReasons.Clear();
+            weldTransitioningVessels.Clear();
+            activeManualWeldVesselId = Guid.Empty;
             nextHeartbeat = Time.unscaledTime + HealthHeartbeatIntervalSeconds;
             nextDeferredRetry = 0f;
 
@@ -215,6 +220,9 @@ namespace RuntimeWeldPrototype
             lmpSkipReasons.Clear();
             deferredRetryKeys.Clear();
             deferredRetryVessels.Clear();
+            staleTransitionIds.Clear();
+            weldTransitioningVessels.Clear();
+            activeManualWeldVesselId = Guid.Empty;
             topologyCoroutine = null;
         }
 
@@ -786,6 +794,12 @@ namespace RuntimeWeldPrototype
             status = "Welding...";
             try
             {
+                if (vessel != null)
+                {
+                    activeManualWeldVesselId = vessel.id;
+                    weldTransitioningVessels.Add(vessel.id);
+                }
+
                 // Wait until the end of the current physics work before destroying
                 // joints and rigidbodies. This mirrors the timing discipline used by
                 // mature joint-management mods.
@@ -805,11 +819,20 @@ namespace RuntimeWeldPrototype
                 }
                 catch (Exception exception)
                 {
-                    WeldRegistry.Remove(vessel);
-                    status = "Weld failed; reload the craft. " + exception.Message;
+                    if (IsVesselLiveAndUnpacked(vessel))
+                    {
+                        weldTransitioningVessels.Remove(vessel.id);
+                        RestoreStockPhysics(vessel, "weld exception", force: true);
+                        autoWeldSkipSignatures[vessel.GetInstanceID()] = vessel.parts.Count;
+                    }
+                    else
+                    {
+                        WeldRegistry.Remove(vessel);
+                    }
+                    status = "Weld failed; restored stock physics. " + exception.Message;
                     Debug.LogException(exception);
                     BackgroundLogger.Log("ERROR", "Manual weld prepare failed for " + vessel.vesselName + ": " + exception);
-                    ScreenMessages.PostScreenMessage("Runtime Weld failed - reload the craft", 8f, ScreenMessageStyle.UPPER_CENTER);
+                    ScreenMessages.PostScreenMessage("Runtime Weld failed - restored stock physics", 8f, ScreenMessageStyle.UPPER_CENTER);
                     yield break;
                 }
 
@@ -831,11 +854,20 @@ namespace RuntimeWeldPrototype
                 }
                 catch (Exception exception)
                 {
-                    WeldRegistry.Remove(vessel);
-                    status = "Weld failed; reload the craft. " + exception.Message;
+                    if (IsVesselLiveAndUnpacked(vessel))
+                    {
+                        weldTransitioningVessels.Remove(vessel.id);
+                        RestoreStockPhysics(vessel, "weld exception", force: true);
+                        autoWeldSkipSignatures[vessel.GetInstanceID()] = vessel.parts.Count;
+                    }
+                    else
+                    {
+                        WeldRegistry.Remove(vessel);
+                    }
+                    status = "Weld failed; restored stock physics. " + exception.Message;
                     Debug.LogException(exception);
                     BackgroundLogger.Log("ERROR", "Manual weld demotion failed for " + vessel.vesselName + ": " + exception);
-                    ScreenMessages.PostScreenMessage("Runtime Weld failed - reload the craft", 8f, ScreenMessageStyle.UPPER_CENTER);
+                    ScreenMessages.PostScreenMessage("Runtime Weld failed - restored stock physics", 8f, ScreenMessageStyle.UPPER_CENTER);
                     yield break;
                 }
 
@@ -850,7 +882,28 @@ namespace RuntimeWeldPrototype
                     yield break;
                 }
 
-                RepairLogicalTransformHierarchy(vessel, partition);
+                try
+                {
+                    RepairLogicalTransformHierarchy(vessel, partition);
+                }
+                catch (Exception exception)
+                {
+                    if (IsVesselLiveAndUnpacked(vessel))
+                    {
+                        weldTransitioningVessels.Remove(vessel.id);
+                        RestoreStockPhysics(vessel, "weld exception", force: true);
+                        autoWeldSkipSignatures[vessel.GetInstanceID()] = vessel.parts.Count;
+                    }
+                    else
+                    {
+                        WeldRegistry.Remove(vessel);
+                    }
+                    status = "Weld failed; restored stock physics. " + exception.Message;
+                    Debug.LogException(exception);
+                    BackgroundLogger.Log("ERROR", "Manual weld transform repair failed for " + vessel.vesselName + ": " + exception);
+                    ScreenMessages.PostScreenMessage("Runtime Weld failed - restored stock physics", 8f, ScreenMessageStyle.UPPER_CENTER);
+                    yield break;
+                }
                 Physics.SyncTransforms();
                 yield return null;
 
@@ -890,12 +943,15 @@ namespace RuntimeWeldPrototype
                              " attachment and " + physicsJoints +
                              " physics joints (" + strayJoints + " stray), " + hierarchyMismatches +
                              " hierarchy and " + colliderBodyMismatches +
-                             " collider ownership mismatches remain; reload the craft.";
+                             " collider ownership mismatches remain; restored stock physics.";
                     string snapshot = WeldRegistry.GetPhysicsSnapshot(vessel);
                     Debug.LogError("[RuntimeWeld] " + vessel.vesselName +
                                    " did not converge. " + snapshot);
                     BackgroundLogger.Log("ERROR", vessel.vesselName + " weld incomplete. " + snapshot);
-                    ScreenMessages.PostScreenMessage("Runtime Weld incomplete - reload the craft", 8f, ScreenMessageStyle.UPPER_CENTER);
+                    weldTransitioningVessels.Remove(vessel.id);
+                    RestoreStockPhysics(vessel, "weld did not converge", force: true);
+                    autoWeldSkipSignatures[vessel.GetInstanceID()] = vessel.parts.Count;
+                    ScreenMessages.PostScreenMessage("Runtime Weld incomplete - restored stock physics", 8f, ScreenMessageStyle.UPPER_CENTER);
                     yield break;
                 }
 
@@ -920,6 +976,13 @@ namespace RuntimeWeldPrototype
             }
             finally
             {
+                if (activeManualWeldVesselId != Guid.Empty &&
+                    !pendingTopologyVessels.ContainsKey(activeManualWeldVesselId))
+                {
+                    weldTransitioningVessels.Remove(activeManualWeldVesselId);
+                }
+
+                activeManualWeldVesselId = Guid.Empty;
                 welding = false;
             }
         }
@@ -1104,6 +1167,11 @@ namespace RuntimeWeldPrototype
             return true;
         }
 
+        internal static bool IsVesselWeldTransitioning(Vessel vessel)
+        {
+            return vessel != null && weldTransitioningVessels.Contains(vessel.id);
+        }
+
         internal static bool HasDemotedPhysicalParts(Vessel vessel)
         {
             if (vessel == null || vessel.rootPart == null || vessel.parts == null)
@@ -1173,18 +1241,23 @@ namespace RuntimeWeldPrototype
         /// coupling to an ineligible vessel (or when abandoning welding). Must run
         /// before Part.Couple() or ModuleGrappleNode.Grapple() builds its pose map.
         /// </summary>
-        internal static bool RestoreStockPhysics(Vessel vessel, string reason)
+        internal static bool RestoreStockPhysics(Vessel vessel, string reason, bool force = false)
         {
             if (!IsVesselLiveAndUnpacked(vessel))
             {
+                if (vessel != null)
+                {
+                    weldTransitioningVessels.Remove(vessel.id);
+                }
                 WeldRegistry.Remove(vessel);
                 return false;
             }
 
             bool wasTracked = WeldRegistry.Get(vessel) != null;
             bool hasDemoted = HasDemotedPhysicalParts(vessel);
-            if (!wasTracked && !hasDemoted)
+            if (!force && !wasTracked && !hasDemoted)
             {
+                weldTransitioningVessels.Remove(vessel.id);
                 return false;
             }
 
@@ -1193,9 +1266,36 @@ namespace RuntimeWeldPrototype
             Vector3 rootAngVel = rootBody != null ? rootBody.angularVelocity : Vector3.zero;
             Vector3 rootWorldCoM = rootBody != null ? rootBody.worldCenterOfMass : vessel.rootPart.partTransform.position;
 
-            // Remove tracking BEFORE promoting or resetting joints so AutoStrutPatch,
-            // MassPropertiesPatch, and InertiaPropertiesPatch immediately stand down.
+            // Remove tracking and transition state BEFORE promoting or resetting joints
+            // so AutoStrutPatch, MassPropertiesPatch, and InertiaPropertiesPatch
+            // immediately stand down and Pass 4/5 ResetJoints() re-enables stock autostruts.
+            weldTransitioningVessels.Remove(vessel.id);
             WeldRegistry.Remove(vessel);
+
+            // Clean up any stray uncached Rigidbodies on stock-physicsless non-root
+            // parts before Pass 1 (e.g., left behind by a stray joint before failure).
+            int strayRemoved = 0;
+            for (int i = 0; i < vessel.parts.Count; i++)
+            {
+                Part part = vessel.parts[i];
+                if (part == null || part == vessel.rootPart ||
+                    part.rb != null || !StockInertia.IsStockPhysicsless(part) ||
+                    part.GetComponent<Joint>() != null)
+                {
+                    continue;
+                }
+
+                Rigidbody[] strayRbs = part.GetComponents<Rigidbody>();
+                for (int r = 0; r < strayRbs.Length; r++)
+                {
+                    Rigidbody strayRb = strayRbs[r];
+                    if (strayRb != null && strayRb != rootBody && strayRb != part.servoRb)
+                    {
+                        UnityEngine.Object.Destroy(strayRb);
+                        strayRemoved++;
+                    }
+                }
+            }
 
             List<Part> toPromote = new List<Part>();
             for (int i = 0; i < vessel.parts.Count; i++)
@@ -1261,7 +1361,7 @@ namespace RuntimeWeldPrototype
             {
                 Part part = vessel.parts[i];
                 if (part == null || part == vessel.rootPart || promotedIds.Contains(part.flightID) ||
-                    part.rb == null || part.parent == null || !promotedIds.Contains(part.parent.flightID))
+                    part.rb == null || part.parent == null)
                 {
                     continue;
                 }
@@ -1272,12 +1372,21 @@ namespace RuntimeWeldPrototype
                     continue;
                 }
 
-                if (part.attachJoint != null)
+                if (promotedIds.Contains(part.parent.flightID))
                 {
-                    part.attachJoint.DestroyJoint();
-                }
+                    if (part.attachJoint != null)
+                    {
+                        part.attachJoint.DestroyJoint();
+                    }
 
-                part.CreateAttachJoint(part.attachMode);
+                    part.CreateAttachJoint(part.attachMode);
+                    part.ResetJoints();
+                }
+                else if (part.attachJoint == null)
+                {
+                    part.CreateAttachJoint(part.attachMode);
+                    part.ResetJoints();
+                }
             }
 
             WheelCompat.RefreshWheelTargets(vessel);
@@ -1309,6 +1418,7 @@ namespace RuntimeWeldPrototype
             string msg = "Restored stock physics for " + vessel.vesselName +
                          ": promoted=" + toPromote.Count +
                          ", struts=" + restoredStruts +
+                         (strayRemoved > 0 ? ", strayRbsRemoved=" + strayRemoved : String.Empty) +
                          ", bodies=" + bodies +
                          ", attachJoints=" + attachJoints +
                          " (" + (reason ?? "ineligible") + ").";
@@ -1419,6 +1529,8 @@ namespace RuntimeWeldPrototype
                 action.to.CreateAttachJoint(action.to.attachMode);
             }
 
+            weldTransitioningVessels.Add(fromVessel.id);
+            weldTransitioningVessels.Add(toVessel.id);
             WeldRegistry.Remove(fromVessel);
             WeldRegistry.Remove(toVessel);
 
@@ -1452,6 +1564,7 @@ namespace RuntimeWeldPrototype
                 return;
             }
 
+            weldTransitioningVessels.Add(combinedVessel.id);
             QueueTopologyVessel(combinedVessel);
             topologyGeneration++;
             Debug.Log("[RuntimeWeld][Docking] Logical merge completed: " +
@@ -1490,12 +1603,20 @@ namespace RuntimeWeldPrototype
                     Vessel vessel = vessels[i];
                     if (!IsVesselLiveAndUnpacked(vessel))
                     {
+                        if (vessel != null && !pendingTopologyVessels.ContainsKey(vessel.id))
+                        {
+                            weldTransitioningVessels.Remove(vessel.id);
+                        }
                         skipped++;
                         continue;
                     }
 
                     if (vessel.parts.Count < 2)
                     {
+                        if (!pendingTopologyVessels.ContainsKey(vessel.id))
+                        {
+                            weldTransitioningVessels.Remove(vessel.id);
+                        }
                         WeldRegistry.Remove(vessel);
                         continue;
                     }
@@ -1511,6 +1632,10 @@ namespace RuntimeWeldPrototype
                         }
                         else
                         {
+                            if (!pendingTopologyVessels.ContainsKey(vessel.id))
+                            {
+                                weldTransitioningVessels.Remove(vessel.id);
+                            }
                             WeldRegistry.Remove(vessel);
                         }
                         skipped++;
@@ -1540,7 +1665,20 @@ namespace RuntimeWeldPrototype
                     }
                     catch (Exception exception)
                     {
-                        WeldRegistry.Remove(vessel);
+                        if (IsVesselLiveAndUnpacked(vessel))
+                        {
+                            weldTransitioningVessels.Remove(vessel.id);
+                            RestoreStockPhysics(vessel, "weld exception", force: true);
+                            autoWeldSkipSignatures[vessel.GetInstanceID()] = vessel.parts.Count;
+                        }
+                        else
+                        {
+                            if (!pendingTopologyVessels.ContainsKey(vessel.id))
+                            {
+                                weldTransitioningVessels.Remove(vessel.id);
+                            }
+                            WeldRegistry.Remove(vessel);
+                        }
                         skipped++;
                         Debug.LogError("[RuntimeWeld] Automatic topology reweld failed for " +
                                        vessel.vesselName + ": " + exception);
@@ -1564,6 +1702,10 @@ namespace RuntimeWeldPrototype
                     Vessel vessel = preparedVessels[i];
                     if (!IsVesselLiveAndUnpacked(vessel))
                     {
+                        if (vessel != null && !pendingTopologyVessels.ContainsKey(vessel.id))
+                        {
+                            weldTransitioningVessels.Remove(vessel.id);
+                        }
                         WeldRegistry.Remove(vessel);
                         preparedVessels.RemoveAt(i--);
                         skipped++;
@@ -1576,7 +1718,20 @@ namespace RuntimeWeldPrototype
                     }
                     catch (Exception exception)
                     {
-                        WeldRegistry.Remove(vessel);
+                        if (IsVesselLiveAndUnpacked(vessel))
+                        {
+                            weldTransitioningVessels.Remove(vessel.id);
+                            RestoreStockPhysics(vessel, "weld exception", force: true);
+                            autoWeldSkipSignatures[vessel.GetInstanceID()] = vessel.parts.Count;
+                        }
+                        else
+                        {
+                            if (!pendingTopologyVessels.ContainsKey(vessel.id))
+                            {
+                                weldTransitioningVessels.Remove(vessel.id);
+                            }
+                            WeldRegistry.Remove(vessel);
+                        }
                         preparedVessels.RemoveAt(i--);
                         skipped++;
                         Debug.LogError("[RuntimeWeld] Automatic topology body demotion failed for " +
@@ -1592,6 +1747,10 @@ namespace RuntimeWeldPrototype
                     Vessel vessel = preparedVessels[i];
                     if (!IsVesselLiveAndUnpacked(vessel))
                     {
+                        if (vessel != null && !pendingTopologyVessels.ContainsKey(vessel.id))
+                        {
+                            weldTransitioningVessels.Remove(vessel.id);
+                        }
                         WeldRegistry.Remove(vessel);
                         preparedVessels.RemoveAt(i--);
                         skipped++;
@@ -1604,7 +1763,20 @@ namespace RuntimeWeldPrototype
                     }
                     catch (Exception exception)
                     {
-                        WeldRegistry.Remove(vessel);
+                        if (IsVesselLiveAndUnpacked(vessel))
+                        {
+                            weldTransitioningVessels.Remove(vessel.id);
+                            RestoreStockPhysics(vessel, "weld exception", force: true);
+                            autoWeldSkipSignatures[vessel.GetInstanceID()] = vessel.parts.Count;
+                        }
+                        else
+                        {
+                            if (!pendingTopologyVessels.ContainsKey(vessel.id))
+                            {
+                                weldTransitioningVessels.Remove(vessel.id);
+                            }
+                            WeldRegistry.Remove(vessel);
+                        }
                         preparedVessels.RemoveAt(i--);
                         skipped++;
                         Debug.LogError("[RuntimeWeld] Transform repair failed for " +
@@ -1622,6 +1794,10 @@ namespace RuntimeWeldPrototype
                     Vessel vessel = preparedVessels[i];
                     if (!IsVesselLiveAndUnpacked(vessel))
                     {
+                        if (vessel != null && !pendingTopologyVessels.ContainsKey(vessel.id))
+                        {
+                            weldTransitioningVessels.Remove(vessel.id);
+                        }
                         WeldRegistry.Remove(vessel);
                         preparedVessels.RemoveAt(i--);
                         skipped++;
@@ -1648,6 +1824,10 @@ namespace RuntimeWeldPrototype
                     Vessel vessel = preparedVessels[i];
                     if (!IsVesselLiveAndUnpacked(vessel))
                     {
+                        if (vessel != null && !pendingTopologyVessels.ContainsKey(vessel.id))
+                        {
+                            weldTransitioningVessels.Remove(vessel.id);
+                        }
                         WeldRegistry.Remove(vessel);
                         skipped++;
                         continue;
@@ -1665,17 +1845,23 @@ namespace RuntimeWeldPrototype
                     if (!singleIslandOk || !multiIslandOk ||
                         hierarchyMismatches != 0 || colliderBodyMismatches != 0)
                     {
-                        WeldRegistry.Remove(vessel);
                         skipped++;
                         string snapshot = WeldRegistry.GetPhysicsSnapshot(vessel);
                         Debug.LogError("[RuntimeWeld][Topology] " + vessel.vesselName +
                                        " did not converge. " + snapshot);
                         BackgroundLogger.Log("ERROR", vessel.vesselName + " did not converge. " + snapshot);
+                        weldTransitioningVessels.Remove(vessel.id);
+                        RestoreStockPhysics(vessel, "weld did not converge", force: true);
+                        autoWeldSkipSignatures[vessel.GetInstanceID()] = vessel.parts.Count;
                         continue;
                     }
 
                     WeldRegistry.Register(vessel, partition);
                     WeldRegistry.UpdateMassProperties(vessel);
+                    if (!pendingTopologyVessels.ContainsKey(vessel.id))
+                    {
+                        weldTransitioningVessels.Remove(vessel.id);
+                    }
                     weldedVessels.Add(vessel);
                     tracked++;
                 }
@@ -1710,6 +1896,21 @@ namespace RuntimeWeldPrototype
             finally
             {
                 topologyCoroutine = null;
+                staleTransitionIds.Clear();
+                foreach (Guid id in weldTransitioningVessels)
+                {
+                    if (id != activeManualWeldVesselId && !pendingTopologyVessels.ContainsKey(id))
+                    {
+                        staleTransitionIds.Add(id);
+                    }
+                }
+
+                for (int i = 0; i < staleTransitionIds.Count; i++)
+                {
+                    weldTransitioningVessels.Remove(staleTransitionIds[i]);
+                }
+
+                staleTransitionIds.Clear();
                 if (pendingTopologyVessels.Count > 0)
                 {
                     topologyCoroutine = StartCoroutine(ReconcileTopologyWhenSettled());
@@ -1750,6 +1951,7 @@ namespace RuntimeWeldPrototype
             if (vessel != null)
             {
                 pendingTopologyVessels[vessel.id] = vessel;
+                weldTransitioningVessels.Add(vessel.id);
             }
         }
 
@@ -1791,18 +1993,27 @@ namespace RuntimeWeldPrototype
             int servoJointsPreserved = RoboticsCompat.CollectPreservedServoJointIds(vessel, preservedJointIds);
             IslandPartitioner.CollectUnlockedGrappleJointIds(vessel, preservedJointIds);
 
-            // Identify Rigidbodies that will be destroyed when non-root parts
-            // inside each island are demoted.
+            // Identify Rigidbodies (including uncached stray components) that will
+            // be destroyed when non-root parts inside each island are demoted.
             HashSet<int> doomedRbIds = new HashSet<int>();
             for (int i = 0; i < vessel.parts.Count; i++)
             {
                 Part part = vessel.parts[i];
-                if (part != null && part.rb != null &&
-                    !partition.IsIslandRoot(part) &&
-                    !IslandPartitioner.IsBoundaryPart(part) &&
-                    part.physicalSignificance == Part.PhysicalSignificance.FULL)
+                if (part == null ||
+                    partition.IsIslandRoot(part) ||
+                    IslandPartitioner.IsBoundaryPart(part))
                 {
-                    doomedRbIds.Add(part.rb.GetInstanceID());
+                    continue;
+                }
+
+                Rigidbody[] rbs = part.GetComponents<Rigidbody>();
+                for (int r = 0; r < rbs.Length; r++)
+                {
+                    Rigidbody rb = rbs[r];
+                    if (rb != null && rb != vessel.rootPart.rb && rb != part.servoRb)
+                    {
+                        doomedRbIds.Add(rb.GetInstanceID());
+                    }
                 }
             }
 
@@ -2043,18 +2254,10 @@ namespace RuntimeWeldPrototype
             // coroutines provide a frame barrier before DemotePreparedParts.
             HashSet<int> jointIds = new HashSet<int>();
             Dictionary<string, int> jointTypes = new Dictionary<string, int>();
-            if (CountTransformParentMismatches(vessel) == 0)
+            for (int i = 0; i < vessel.parts.Count; i++)
             {
-                Joint[] joints = vessel.rootPart.GetComponentsInChildren<Joint>(true);
+                Joint[] joints = vessel.parts[i].GetComponentsInChildren<Joint>(true);
                 QueueDestroyJoints(joints, jointIds, preservedJointIds, jointTypes);
-            }
-            else
-            {
-                for (int i = 0; i < vessel.parts.Count; i++)
-                {
-                    Joint[] joints = vessel.parts[i].GetComponentsInChildren<Joint>(true);
-                    QueueDestroyJoints(joints, jointIds, preservedJointIds, jointTypes);
-                }
             }
 
             if (jointIds.Count > 0)
@@ -2160,6 +2363,51 @@ namespace RuntimeWeldPrototype
             for (int i = 0; i < candidates.Count; i++)
             {
                 candidates[i].DemoteToPhysicslessPart();
+            }
+
+            // Purge any remaining or uncached stray Rigidbodies on non-root,
+            // non-island-root, non-boundary parts before docking FSM reactivation.
+            int strayPurged = 0;
+            for (int i = 0; i < vessel.parts.Count; i++)
+            {
+                Part part = vessel.parts[i];
+                if (part == null || part == vessel.rootPart ||
+                    partition.IsIslandRoot(part) ||
+                    IslandPartitioner.IsBoundaryPart(part))
+                {
+                    continue;
+                }
+
+                Rigidbody[] rbs = part.GetComponents<Rigidbody>();
+                for (int r = 0; r < rbs.Length; r++)
+                {
+                    Rigidbody rb = rbs[r];
+                    if (rb == null || rb == vessel.rootPart.rb || rb == part.servoRb)
+                    {
+                        continue;
+                    }
+
+                    if (part.rb == rb && part.physicalSignificance != Part.PhysicalSignificance.FULL)
+                    {
+                        part.rb = null;
+                        UnityEngine.Object.Destroy(rb);
+                    }
+                    else if (part.rb != rb)
+                    {
+                        UnityEngine.Object.Destroy(rb);
+                        strayPurged++;
+                    }
+                }
+            }
+
+            if (strayPurged > 0)
+            {
+                string strayMsg = "Purged " + strayPurged +
+                                  " uncached stray Rigidbody component" +
+                                  (strayPurged == 1 ? String.Empty : "s") +
+                                  " on " + vessel.vesselName + " during demotion.";
+                Debug.LogWarning("[RuntimeWeld] " + strayMsg);
+                BackgroundLogger.Log("WARN", strayMsg);
             }
 
             // ModuleDockingNode normally disables its FSM when its Part becomes
